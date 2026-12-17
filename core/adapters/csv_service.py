@@ -57,6 +57,21 @@ def _memory(pid):
     return buf[1]
 
 
+def _check_memory(child):
+    if child.poll() is not None:
+        return
+    try:
+        resident = _memory(child.pid)
+    except OSError:
+        # Darwin can drop task information just before waitpid reports exit.
+        # Do not resume IPC with an unobservable live child. The caller still
+        # checks the exit code and complete reply before accepting any data.
+        child.wait(timeout=.05)
+        return
+    if resident > 256 * 1024**2:
+        raise MemoryError
+
+
 def _exchange(payload):
     hello = _expected()
     facts.require(hello == b'incake-csv/1 ' + digest(ROOT).encode() + b'\n')
@@ -74,13 +89,8 @@ def _exchange(payload):
                 while True:
                     if time.monotonic() >= deadline:
                         raise TimeoutError
-                    if sys.platform == "darwin" and child.poll() is None:
-                        try:
-                            if _memory(child.pid) > 256 * 1024**2:
-                                raise MemoryError
-                        except OSError:
-                            if child.poll() is None:
-                                raise
+                    if sys.platform == "darwin":
+                        _check_memory(child)
                     for key, _ in poll.select(.05):
                         if key.fileobj is child.stdin:
                             pending = pending[os.write(child.stdin.fileno(), pending[:4096]):]

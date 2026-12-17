@@ -127,3 +127,21 @@ def test_excess_resident_memory_stops_before_input(monkeypatch, tmp_path):
     with pytest.raises(manual_csv.Invalid, match="service_unavailable"):
         service.Manual.parse(CSV, currency="EUR", product="deposit")
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("exiting", [True, False])
+def test_lost_task_info_requires_confirmed_exit(monkeypatch, exiting):
+    from subprocess import TimeoutExpired
+    from unittest.mock import Mock
+
+    child = Mock(pid=123)
+    child.poll.return_value = None
+    child.wait.return_value = 0
+    monkeypatch.setattr(service, "_memory", Mock(side_effect=OSError))
+    if exiting:
+        service._check_memory(child)
+    else:
+        child.wait.side_effect = TimeoutExpired("synthetic", .05)
+        with pytest.raises(TimeoutExpired):
+            service._check_memory(child)
+    child.wait.assert_called_once_with(timeout=.05)
