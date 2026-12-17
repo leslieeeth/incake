@@ -51,6 +51,13 @@ def _darwin():
         raise RuntimeError
 
 
+def _network_probe():
+    # Darwin allows creating a socket under deny-default. A UDP connect checks
+    # the outbound policy without sending any bytes or contacting a remote host.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("127.0.0.1", 9))
+
+
 def lockdown():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (6, 7))
@@ -63,7 +70,7 @@ def lockdown():
         _darwin()
     else:
         raise RuntimeError
-    for probe in (lambda: os.open(__file__, os.O_RDONLY), socket.socket, lambda: os.stat("/")):
+    for probe in (lambda: os.open(__file__, os.O_RDONLY), _network_probe, lambda: os.stat("/")):
         try:
             probe()
         except PermissionError:

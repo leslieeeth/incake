@@ -20,11 +20,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 -ISB -c 'import sys; sys.path.insert(0,"."); from core.adapters import csv_trials; assert csv_trials.available()'
+          python3 -ISB tools/check_csv_isolation.py --limits
+          python3 -m pip install -q -r requirements-test.txt ./vendor/china_bean_importers pandas==2.3.3
+          python3 -B -m pytest -q tests/test_csv_service.py
           git clone --quiet --no-checkout https://github.com/firefly-iii/import-configurations.git "$RUNNER_TEMP/firefly"
           git clone --quiet --no-checkout https://github.com/bank2ynab/bank2ynab.git "$RUNNER_TEMP/bank2ynab"
           python3 -ISB tools/incake_upstream.py --firefly "$RUNNER_TEMP/firefly" --bank2ynab "$RUNNER_TEMP/bank2ynab" --verify-service --output "$RUNNER_TEMP/fixtures"
   verify:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -47,6 +50,7 @@ jobs:
           set -euo pipefail
           npm --prefix web ci --ignore-scripts
           npm --prefix web run build
+          git diff --exit-code --stat -- scripts/webstatic/app
           export LEDGER_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
           node --test tests/frontend_statement_formats.test.mjs
       - name: Verify both pinned upstream data sets and replay synthetic ledgers
@@ -92,7 +96,8 @@ jobs:
             HOME="$home" "$version/Contents/MacOS/Ledger" --check | python3 -ISB -c 'import json,sys; assert json.load(sys.stdin)["state"]=="ready"'
           done
           cd "$app/Contents/Resources"
-          runtime/bin/python3.12 -ISB -c 'import sys; sys.path.insert(0,"app"); from core.adapters import csv_trials; assert csv_trials.available() and len(csv_trials.directory()["formats"])==180'
+          HOME="$home" runtime/bin/python3.12 -ISB "$GITHUB_WORKSPACE/tools/check_csv_isolation.py" --bundle "$app"
+          codesign --verify --strict --deep "$app"
           cd "$RUNNER_TEMP/assets"
           shasum -a 256 *.zip > SHA256SUMS
           shasum -a 256 -c SHA256SUMS
