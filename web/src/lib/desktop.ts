@@ -1,6 +1,14 @@
 type DeviceAppearanceBridge = (value?: { locale: 'zh-CN' | 'en'; theme: 'light' | 'dark' | 'system' }) => Promise<unknown>
 export type UpdateAction = 'status' | 'auto' | 'enable' | 'disable' | 'check' | 'open'
 export type UpdateState = { version: string; latest?: string | null; automatic: boolean; failed: boolean }
+export type McpAccess = 'read' | 'daily' | 'monthly'
+export type McpAction = 'status' | 'enable' | 'disable' | 'access' | 'check' | 'repair'
+export type McpState = {
+  enabled: boolean
+  access: McpAccess | 'client'
+  command?: string
+  error?: 'setup' | 'binding' | 'install' | 'check' | 'failed' | 'stale'
+}
 
 type PickSaveResult =
   | { ok: true; path: string }
@@ -11,6 +19,7 @@ interface PywebviewBridge {
     appearance_preferences?: DeviceAppearanceBridge
     channel_icons?: (action: 'read' | 'install' | 'remove', value?: unknown) => Promise<Record<string, string> | null>
     app_updates?: (action: UpdateAction) => Promise<UpdateState | null>
+    mcp_settings?: (action: McpAction, value?: McpAccess) => Promise<McpState | null>
     save_manual_template?: (lang: 'zh' | 'en') => Promise<'saved' | 'cancelled' | 'exists' | 'unavailable' | 'error'>
     pick_save_path?: (suggested?: string, directory?: string)
       => Promise<PickSaveResult> | PickSaveResult

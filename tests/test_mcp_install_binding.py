@@ -1,4 +1,5 @@
 """A long-lived chat cannot submit to a desktop version it has not loaded."""
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,11 @@ from core import workspaces
 from core.composition import desktop_upgrade
 from scripts import ledger_mcp, mcp_job_owner
 from scripts.mcp_backend import BookBinding, LedgerToolError, LocalLedger
+
+
+@pytest.fixture(autouse=True)
+def isolated_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
 
 
 def test_changed_installation_requires_reconnect(tmp_path):
@@ -41,7 +47,8 @@ def _app(folder):
     return manifest
 
 
-def test_separate_adapter_hands_off_to_bundled_entry_before_imports(tmp_path, monkeypatch):
+@pytest.mark.parametrize("grant", [[], ["--grant", "a"*32]])
+def test_separate_adapter_hands_off_to_bundled_entry_before_imports(tmp_path, monkeypatch, grant):
     manifest = _app(tmp_path)
     sdk = tmp_path / "empty SDK"
     sdk.mkdir()
@@ -52,12 +59,12 @@ def test_separate_adapter_hands_off_to_bundled_entry_before_imports(tmp_path, mo
         assert argv == [str(runtime), "-I", "-B", "-X", "utf8",
                         str(manifest.parent / "app/scripts/ledger_mcp.py"),
                         "--installation", str(manifest), "--access", "monthly",
-                        "--sdk-dir", str(sdk)]
+                        "--sdk-dir", str(sdk), *grant]
         raise SystemExit(0)
 
     monkeypatch.setattr(ledger_mcp.os, "execv", handoff)
     with pytest.raises(SystemExit) as handed:
-        ledger_mcp.main(["--installation", str(manifest), "--access", "monthly", "--sdk-dir", str(sdk)])
+        ledger_mcp.main(["--installation", str(manifest), "--access", "monthly", "--sdk-dir", str(sdk), *grant])
     assert handed.value.code == 0
     runtime.unlink()
     with pytest.raises(SystemExit) as missing:
@@ -152,3 +159,114 @@ def test_owner_rejects_package_swapped_after_parent_check(tmp_path, monkeypatch)
     with pytest.raises(LedgerToolError) as changed:
         mcp_job_owner.own(request)
     assert changed.value.code == "installation_changed"
+
+
+@pytest.fixture
+def managed(tmp_path):
+    manifest = _app(tmp_path)
+    home = tmp_path / "data"
+    dest = tmp_path / "Library/Application Support/LedgerMCP"
+    sdk = dest / "releases/test-1/sdk"
+    sdk.mkdir(parents=True)
+    binding = BookBinding(home, "main", _book(home), manifest, "test-1",
+                          sdk=sdk, grant="a"*32, access="monthly")
+    active = dest / "active.json"
+    state = dict(format=2, enabled=True, generation=binding.grant, access="monthly",
+                 version="test-1", data_home=str(home), installation=str(manifest),
+                 runtime=str(manifest.parent / "runtime/bin/python3.12"),
+                 identifier="io.github.leslieeeth.incake")
+    active.write_text(json.dumps(state))
+    binding.resolve()
+    return binding, active, state
+
+
+def test_live_disable_reenable_and_missing_grant(managed):
+    binding, active, state = managed
+    active.write_text(json.dumps(dict(state, enabled=False)))
+    with pytest.raises(LedgerToolError) as disabled:
+        binding.resolve()
+    assert disabled.value.code == "mcp_disabled"
+    active.write_text(json.dumps(dict(state, generation="b"*32)))
+    with pytest.raises(LedgerToolError) as reopened:
+        binding.resolve()
+    assert reopened.value.code == "permission_changed"
+    fresh = replace(binding, grant="b"*32)
+    fresh.resolve()
+    active.unlink()
+    with pytest.raises(LedgerToolError) as deleted:
+        fresh.resolve()
+    assert deleted.value.code == "permission_changed"
+
+
+@pytest.mark.parametrize("change", [
+    dict(generation=None), dict(access="read"), dict(access="daily"), dict(access="other"),
+    dict(installation="/other"), dict(identifier="other"), dict(runtime="/other"),
+    dict(data_home="other"), dict(version="test-2"), dict(enabled=1), dict(format=1),
+])
+def test_active_grant_must_match_desktop_and_access(managed, change):
+    binding, active, state = managed
+    active.write_text(json.dumps(dict(state, **change)))
+    with pytest.raises(LedgerToolError) as changed:
+        binding.resolve()
+    assert changed.value.code == "permission_changed"
+
+
+def test_legacy_connection_must_reconnect_after_opt_in(managed):
+    binding, active, state = managed
+    active.write_text(json.dumps({k: v for k, v in state.items() if k not in ("enabled", "generation", "access")}))
+    direct = replace(binding, sdk=None, grant=None)
+    direct.resolve()
+    active.write_text(json.dumps(dict(state, access="client")))
+    binding.resolve()
+    for invalid in (direct, replace(binding, grant=None), replace(binding, sdk=None)):
+        with pytest.raises(LedgerToolError) as changed:
+            invalid.resolve()
+        assert changed.value.code == "permission_changed"
+
+
+def test_unreadable_or_missing_settings_do_not_restore_direct_access(managed):
+    binding, active, state = managed
+    active.with_name("ledger-mcp").touch()
+    direct = replace(binding, sdk=None, grant=None)
+    for content in ("{}", "invalid", None):
+        if content is None:
+            active.unlink()
+        else:
+            active.write_text(content)
+        with pytest.raises(LedgerToolError) as changed:
+            direct.resolve()
+        assert changed.value.code == "permission_changed"
+
+
+def test_custom_destination_and_isolated_release_probe(managed, tmp_path):
+    binding, active, state = managed
+    dest = tmp_path / "Custom"
+    active.parent.rename(dest)
+    custom = replace(binding, sdk=dest / "releases/test-1/sdk")
+    custom.resolve()
+    direct = replace(custom, grant=None)
+    with pytest.raises(LedgerToolError):
+        direct.resolve()
+    # The pair check borrows this SDK for a distinct, disposable app in another HOME.
+    probe = tmp_path / "probe"
+    probe_manifest = _app(probe)
+    BookBinding(probe / "data", "main", _book(probe / "data"), probe_manifest,
+                "test-1", sdk=custom.sdk).resolve()
+
+
+def test_worker_rechecks_authorization_after_parent_admission(managed, monkeypatch):
+    binding, active, state = managed
+    code = binding.installation.parent / "app"
+    monkeypatch.setattr(mcp_job_owner, "__file__", str(code / "scripts/mcp_job_owner.py"))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "mcp_backend", sys.modules[BookBinding.__module__])
+    monkeypatch.setenv("LEDGER_DATA_HOME", str(binding.data_home))
+    monkeypatch.setenv("LEDGER_ROOT", str(binding.expected_root))
+    request = dict(installation=str(binding.installation), code=str(code), home=str(binding.data_home),
+                   root=str(binding.expected_root), ledger="main", version="test-1",
+                   installation_id=binding.installation_id, grant=binding.grant, sdk=str(binding.sdk),
+                   access="monthly", path="/api/corrections/cor-" + "0" * 32 + "/preview")
+    active.write_text(json.dumps(dict(state, enabled=False)))
+    with pytest.raises(LedgerToolError) as changed:
+        mcp_job_owner.own(request)
+    assert changed.value.code == "mcp_disabled"

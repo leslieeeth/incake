@@ -504,7 +504,7 @@ class SaveDialogApi:
 class DesktopApi(SaveDialogApi):
     """Native window actions and two presentation preferences for this device."""
 
-    def __init__(self, home):
+    def __init__(self, home, app_url=None):
         super().__init__()
         from core.composition.device_appearance import DeviceAppearance
         from core.composition.app_updates import UpdateCheck
@@ -512,7 +512,23 @@ class DesktopApi(SaveDialogApi):
         from core.composition.device_icons import DeviceIcons
         self._icons = DeviceIcons(home)
         self._appearance = DeviceAppearance(home)
-        self._updates = UpdateCheck(home, Path(__file__).resolve().parents[2])
+        from core.composition.mcp_settings import desktop_mcp
+        resources = Path(__file__).resolve().parents[2]
+        self._updates = UpdateCheck(home, resources)
+        self._app_url = app_url
+        self._mcp = desktop_mcp(home, resources) if app_url else None
+        if self._mcp:
+            threading.Thread(target=self._mcp.sync, name="mcp-sync", daemon=True).start()
+
+    def mcp_settings(self, action, value=None):
+        if not self._mcp or self._window is None:
+            return None
+        from urllib.parse import urlsplit
+        current = urlsplit(self._window.get_current_url() or "")
+        if (current.scheme, current.netloc) != urlsplit(self._app_url)[:2] or not (
+                current.path == "/app" or current.path.startswith("/app/")):
+            return None
+        return self._mcp.call(action, value)
 
     def channel_icons(self, action, value=None):
         return self._icons.call(action, value)
@@ -721,7 +737,7 @@ def main():
             _shutdown(httpd, lock)
             return 0
 
-        api = DesktopApi(data_home())
+        api = DesktopApi(data_home(), url)
         window = webview.create_window(APP_TITLE, url=url, js_api=api,
                                         width=1280, height=860,
                                         min_size=(960, 600))

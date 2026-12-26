@@ -101,6 +101,10 @@ def build(runtime, output, version, *, release=False, assembler=None, mcp_sdk=No
 
         if mcp_sdk is not None:
             import build_local_mcp
+            installer = HERE / "install_local_mcp.py"
+            if installer.is_symlink() or sha256(installer.read_bytes()).hexdigest() != manifest["packaging/install_local_mcp.py"]:
+                raise ValueError("changed MCP installer")
+            shutil.copyfile(installer, dest / "mcp_launcher.py")
             build_local_mcp.build(dest / archive_name, mcp_sdk, version)
 
     build_macos.build_icon = resources

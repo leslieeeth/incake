@@ -18,7 +18,7 @@ shasum -a 256 incake-0.1.0-beta.4.3-macos-arm64.zip
 
 账本目录为 `~/Library/Application Support/incake`。首次运行不会自动迁移其他版本的账本。升级前退出应用，备份整个目录。回退时保留新版数据，使用旧版程序和与之配套的备份。
 
-已启用 MCP 的用户升级后，请先[安装与主程序同版本的 MCP 包并检查连接](interfaces/local-mcp.md)，再重连客户端。
+若「设置」里有「AI 连接（MCP）」，打开新版后会自动更新已启用的 MCP。Beta 4.3 等旧版按[手动安装说明](interfaces/local-mcp.md#手动安装与旧版)操作。
 
 ## English
 
@@ -32,4 +32,4 @@ This build has an ad hoc signature only. It has no Developer ID signature or App
 
 Books are stored in `~/Library/Application Support/incake`. Other versions’ books are not migrated automatically. Quit before backing up the entire folder. To roll back, keep the newer data separate and restore the previous app with its matching backup.
 
-If you use MCP, [install and check the companion for the same app version](interfaces/local-mcp.md#english) before reconnecting your client after an upgrade.
+If Settings includes AI connection (MCP), opening the updated app syncs enabled installations. For older versions such as Beta 4.3, follow the [manual instructions](interfaces/local-mcp.md#english).

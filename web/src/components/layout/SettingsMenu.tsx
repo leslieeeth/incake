@@ -8,6 +8,7 @@ import { useWorkspaceSwitch } from '../../hooks/setup/useWorkspaceSwitch'
 import { common, useI18n } from '../../i18n'
 import { hoverCloseDelay, hoverOpenDelay } from '../../lib/motion'
 import { WorkspaceSettings } from '../WorkspaceSettings'
+import { McpSettings, useMcpSupport } from '../McpSettings'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog'
 import {
@@ -20,6 +21,7 @@ export function SettingsMenu({ appearanceOnly = false }: { appearanceOnly?: bool
   const [iconsOpen, setIconsOpen] = useState(false)
   const [asked, setAsked] = useState(false)
   const [manage, setManage] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(false)
   const [about, setAbout] = useState(false)
   const [updates, setUpdates] = useState<UpdateState | null>(null)
   const [checking, setChecking] = useState(false)
@@ -58,6 +60,7 @@ export function SettingsMenu({ appearanceOnly = false }: { appearanceOnly?: bool
   const preferencePicked = useRef(false)
   const { locale, theme, setLocale, setTheme, saveFailed, saveRetrying, retrySave, t } = useI18n()
   const listing = useRead(asked && !appearanceOnly ? '/api/workspaces' : null, workspaceApi.workspaces)
+  const canUseMcp = useMcpSupport(!appearanceOnly && !!listing.data && !listing.data.public_demo)
   const permission = useRead(asked && !appearanceOnly && listing.data && !listing.data.public_demo ? '/api/ledgers' : null, workspaceApi.ledgers)
   const { pending, failure, switchTo } = useWorkspaceSwitch(listing.data)
   const items = listing.data?.workspaces.filter(workspace => workspace.exists) ?? []
@@ -118,6 +121,9 @@ export function SettingsMenu({ appearanceOnly = false }: { appearanceOnly?: bool
           {listing.data && !listing.data.public_demo && (permission.data
             ? <DropdownMenuItem disabled={pending} onClick={() => setManage(true)}>{t('管理账本…', 'Manage ledgers…')}</DropdownMenuItem>
             : permission.error && <DropdownMenuItem closeOnClick={false} onClick={permission.retry}>{t('重试读取管理权限', 'Retry loading permissions')}</DropdownMenuItem>)}
+          {canUseMcp && <DropdownMenuItem disabled={pending} onClick={() => setMcpOpen(true)}>
+            {t('AI 连接（MCP）', 'AI connection (MCP)')}
+          </DropdownMenuItem>}
         </>}
         {updates && <DropdownMenuItem onClick={() => { setNotice(null); setAbout(true) }}>
           {t('关于 incake', 'About incake')}
@@ -126,6 +132,7 @@ export function SettingsMenu({ appearanceOnly = false }: { appearanceOnly?: bool
       </DropdownMenuContent>
     </DropdownMenu>
 
+    {canUseMcp && mcpOpen && <McpSettings onClose={() => setMcpOpen(false)}/>}
     {updates && about && <Dialog open={about} onOpenChange={setAbout}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader><DialogTitle>incake {updates.version}</DialogTitle></DialogHeader>

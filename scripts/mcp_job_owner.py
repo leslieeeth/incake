@@ -17,10 +17,14 @@ def own(request):
     from mcp_backend import BookBinding, LedgerToolError, LocalLedger
 
     binding = BookBinding(Path(request["home"]), request["ledger"], Path(request["root"]),
-                          manifest, request.get("version"), request.get("installation_id"))
+                          manifest, request.get("version"), request.get("installation_id"),
+                          sdk=Path(request["sdk"]) if request.get("sdk") else None,
+                          grant=request.get("grant"), access=request.get("access", "read"))
     path = request["path"]
     if not re.fullmatch(r"/api/corrections/cor-[a-f0-9]{32}/(preview|execute)", path):
         raise ValueError("更正任务类型无效。")
+    if binding.grant is not None and binding.access != "monthly":
+        raise LedgerToolError("此连接没有月度操作权限。", "permission_changed", 409)
     os.environ.update(LEDGER_DATA_HOME=str(binding.data_home), LEDGER_ROOT=str(binding.expected_root))
     ledger = LocalLedger(binding, code)
     if ledger.identity != tuple(request["identity"]):

@@ -43,6 +43,9 @@ class BookBinding:
     installation: Path | None = None
     installed_version: str | None = None
     installation_id: str | None = None
+    sdk: Path | None = None
+    grant: str | None = None
+    access: str = "read"
     _book_identity: tuple[int, int] | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self):
@@ -65,6 +68,54 @@ class BookBinding:
             matches = False
         if not matches:
             raise LedgerToolError("Ledger 安装已更新，请重新连接后再操作。", "installation_changed", 409)
+        self._check_access(current["data_home"])
+
+    def _check_access(self, data_home):
+        """Re-read the opt-in before each operation, including legacy connections."""
+        default = Path.home().resolve() / "Library/Application Support/LedgerMCP/active.json"
+        active = None
+        if self.sdk and self.sdk.parts[-3:] == ("releases", self.installed_version, "sdk"):
+            active = self.sdk.parents[2] / "active.json"
+        changed = LedgerToolError("MCP 权限已变更，请重新连接。", "permission_changed", 409)
+        if self.grant is not None and (not active or not isinstance(self.grant, str)
+                                       or not re.fullmatch("[0-9a-f]{32}", self.grant)):
+            raise changed
+        # A direct --installation call cannot skip a managed grant by omitting
+        # --sdk-dir. A separate SDK may belong to another installed application.
+        scopes = {"read": 0, "daily": 1, "monthly": 2, "client": 2}
+        for path in dict.fromkeys((default, active)):
+            if path is None:
+                continue
+            try:
+                if path.resolve() != path:
+                    raise changed
+                state = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                if ((self.grant is not None and path == active)
+                        or (path == default and os.path.lexists(path.with_name("ledger-mcp")))):
+                    raise changed from None
+                continue
+            except (OSError, ValueError, RuntimeError):
+                raise changed from None
+            if not isinstance(state, dict):
+                raise changed
+            if self.grant is None and path != default and state.get("installation") != str(self.installation):
+                continue  # SDK borrowed by a separate, isolated app.
+            if state.get("enabled") is False:
+                raise LedgerToolError("MCP 已停用。", "mcp_disabled", 409)
+            if (state.get("format") != 2 or state.get("version") != self.installed_version
+                    or state.get("identifier") != "io.github.leslieeeth.incake"
+                    or state.get("installation") != str(self.installation)
+                    or state.get("runtime") != str(self.installation.parent / "runtime/bin/python3.12")
+                    or state.get("data_home") != data_home):
+                raise changed
+            if self.grant is None and not {"enabled", "generation", "access"}.intersection(state):
+                continue  # Standalone installer predating desktop opt-in.
+            limit = state.get("access")
+            if (self.grant is None or path != active or state.get("enabled") is not True
+                    or state.get("generation") != self.grant or not isinstance(limit, str)
+                    or self.access not in ("read", "daily", "monthly") or scopes[self.access] > scopes.get(limit, -1)):
+                raise changed
 
     def resolve(self):
         from core import workspaces
@@ -198,6 +249,8 @@ class LocalLedger:
                                installation=str(self.binding.installation) if self.binding.installation else None,
                                version=self.binding.installed_version,
                                installation_id=self.binding.installation_id,
+                               sdk=str(self.binding.sdk) if self.binding.sdk else None,
+                               grant=self.binding.grant, access=self.binding.access,
                                path=path, body=body, query=query), owner.stdin)
             with owner.stdout:
                 line = owner.stdout.readline()

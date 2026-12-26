@@ -8,7 +8,7 @@ import os
 import sys
 
 
-def _installed_entry(manifest, sdk, access):
+def _installed_entry(manifest, sdk, access, grant=None):
     resources = manifest.parent
     runtime = resources / "runtime/bin/python3.12"
     entry = resources / "app/scripts/ledger_mcp.py"
@@ -25,6 +25,8 @@ def _installed_entry(manifest, sdk, access):
                    "--installation", str(manifest), "--access", access]
         if sdk:
             command.extend(["--sdk-dir", str(sdk.resolve(strict=True))])
+        if grant is not None:
+            command.extend(["--grant", grant])
         os.execv(runtime, command)
 
 
@@ -47,14 +49,17 @@ def main(argv=None):
     parser.add_argument("--ledger", default="main")
     parser.add_argument("--access", choices=("read", "daily", "monthly"), default="read")
     parser.add_argument("--sdk-dir", type=Path, help="privately installed MCP SDK dependencies")
+    parser.add_argument("--grant", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.grant is not None and not (args.installation and args.sdk_dir):
+        parser.error("请通过 incake 的 MCP 入口连接。")
     manifest = installed_version = None
     if args.installation:
         if args.data_home or args.root or args.ledger != "main":
             parser.error("安装绑定只接受该应用安装时登记的主账本")
         try:
             manifest = args.installation.parent.resolve(strict=True) / args.installation.name
-            _installed_entry(manifest, args.sdk_dir, args.access)
+            _installed_entry(manifest, args.sdk_dir, args.access, args.grant)
             installed = json.loads(manifest.read_text(encoding="utf-8"))
             data_home = Path(installed["data_home"]).expanduser()
             installed_version = installed["version"]
@@ -76,8 +81,9 @@ def main(argv=None):
     for key in ("LEDGER_PUBLIC_DEMO", "LEDGER_TRUSTED_HOSTS"):
         os.environ.pop(key, None)
     os.environ.update(LEDGER_DATA_HOME=str(data_home), LEDGER_ROOT=str(root), PYTHONDONTWRITEBYTECODE="1")
-    if args.sdk_dir:
-        sys.path.insert(0, str(args.sdk_dir.resolve(strict=True)))
+    sdk = args.sdk_dir.resolve(strict=True) if args.sdk_dir else None
+    if sdk:
+        sys.path.insert(0, str(sdk))
     sys.path[:0] = [str(code / "scripts"), str(code)]
     if manifest:
         try:
@@ -85,7 +91,8 @@ def main(argv=None):
         except (OSError, ValueError, ImportError):
             parser.error("安装包中的 MCP 服务不完整，请重新安装应用。")
     from mcp_backend import BookBinding, LedgerToolError
-    binding = BookBinding(data_home, args.ledger, root.resolve(), manifest, installed_version)
+    binding = BookBinding(data_home, args.ledger, root.resolve(), manifest, installed_version,
+                          sdk=sdk, grant=args.grant, access=args.access)
     try:
         binding.resolve()
     except LedgerToolError as exc:

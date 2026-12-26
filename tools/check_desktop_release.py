@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -71,6 +72,43 @@ def check_native_extensions(sdk):
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True, timeout=30)
 
 
+def check_settings(res):
+    """Exercise the packaged desktop API in a second, initially unconfigured HOME."""
+    with tempfile.TemporaryDirectory(prefix="incake-mcp-settings-") as tmp:
+        home = Path(tmp).resolve()
+        book = home / "Library/Application Support/incake/ledgers/main"
+        shutil.copytree(res / "app/demo", book)
+        registry = dict(version=1, main="main", ledgers=[dict(id="main", name="Demo", root=str(book))])
+        (book.parents[1] / "registry.yaml").write_text(json.dumps(registry))
+        env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home),
+                   PATH="/usr/bin:/bin:/usr/sbin:/sbin", LEDGER_CORRECTION_OFFLINE="1")
+        # No window or client configuration is needed for a native bridge check.
+        program = """
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+root = Path(sys.executable).parents[2] / "app"
+sys.path[:0] = [str(root / "scripts"), str(root)]
+from desktop import DesktopApi
+url = "http://127.0.0.1:50199/app"
+desktop = DesktopApi(Path.home() / "Library/Application Support/incake", url)
+desktop._window = SimpleNamespace(get_current_url=lambda: url + "/month")
+call = desktop.mcp_settings
+off = dict(enabled=False, access="read")
+assert call("status") == off
+active = call("enable")
+assert active["enabled"] and active["access"] == "read" and active["command"]
+assert call("check") == active
+assert call("access", "daily") == dict(active, access="daily")
+assert call("disable") == off
+"""
+        subprocess.run([res / "runtime/bin/python3.12", "-IB", "-X", "utf8", "-c", program],
+                       check=True, env=env, cwd=home, timeout=180)
+        entry = home / "Library/Application Support/LedgerMCP/ledger-mcp"
+        disabled = subprocess.run([entry, "--check"], env=env, cwd=home, capture_output=True, timeout=60)
+        require(disabled.returncode != 0 and b"disabled" in disabled.stderr, "MCP remained enabled")
+
+
 def check_pair(app, version, archive):
     res = verify_app(app, version)
     initial = digest(archive)
@@ -101,6 +139,9 @@ def check_pair(app, version, archive):
         result = asyncio.run(verify(app,sdk,entry))
         require(result["ok"] and result["app_version"] == version and len(result["entry_checks"]) == 3,
                 "MCP stdio checks missing")
+        if (res / "mcp_launcher.py").is_file():
+            check_settings(res)
+            result["settings"] = "enabled, checked, changed access, disabled"
         require(digest(archive) == initial, "MCP package changed")
         return dict(sha256=initial, sdk_sha256=SDK_TREE, **result)
 
