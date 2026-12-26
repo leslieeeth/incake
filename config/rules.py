@@ -22,13 +22,14 @@
 
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
 import yaml
 
 from core.domain.merchant_rules import (
-    transaction_direction, decode_rows,
+    transaction_direction, decode_rows, active_rules,
     GENERIC_REFUND_DETAIL, RuleError, cash_direction, direction_allows,
     directional_uncategorized, generic_refund_keyword, guard_learning, rule_direction, safe_rule,
 )
@@ -73,7 +74,7 @@ def rev_of(path):
     return hashlib.sha256(p.read_bytes()).hexdigest()[:16]
 
 
-def load_rules(path=None, month=None, *, include_generic=False, fresh=False):
+def load_rules(path=None, month=None, *, include_generic=False, fresh=False, include_disabled=False):
     ""
 
 
@@ -104,11 +105,23 @@ def load_rules(path=None, month=None, *, include_generic=False, fresh=False):
     else:
         rules = decode_rows(yaml.safe_load(raw.decode("utf-8")) or {})
         _cache[key] = (revision, rules)
-    if month is not None:
-        rules = [r for r in rules if r["effective_from"] is None or r["effective_from"] <= month]
+    rules = active_rules(rules, month, include_disabled=include_disabled)
     if include_generic:
         return rules
     return [clean for r in rules if (clean := safe_rule(r))["keywords"]]
+
+
+def disabled_rule_keys(root):
+    # Append checks the entire file, including rules effective in a later month.
+    return {(tuple(r["keywords"]), r["account"])
+            for r in load_rules(rules_path(root), include_disabled=True, include_generic=True)
+            if r.get("enabled") is False and r["direction"] in ("in", "out")}
+
+
+def guard_review_learning(root, keywords, *, account, direction):
+    guard_learning(keywords, account=account, direction=direction)
+    if keywords and (tuple(keywords), account) in disabled_rule_keys(root):
+        raise RuleError("相同规则已停用。请移除关键词，仅分类本笔，或在分类规则中重新启用。", "keywords")
 
 
 def match(narration, payee, rules=None, month=None, *, direction=None):
@@ -194,7 +207,7 @@ def list_rules(root, path=None):
 
 
     p = Path(path) if path else rules_path(root)
-    rules = load_rules(path=p, include_generic=True)
+    rules = load_rules(path=p, include_generic=True, include_disabled=True)
     return {
         "rev": rev_of(p),
         "path": "config/rules.yaml",
@@ -205,12 +218,13 @@ def list_rules(root, path=None):
 
 def _write_text(path, text, writer):
     if writer is None:
-        path.write_text(text, encoding="utf-8", newline="\n")
+        from core.adapters.json_files import atomic_bytes
+        atomic_bytes(path, text.encode("utf-8"))
     else:
         writer.replace(path, text.encode("utf-8"))
 
 
-def _ensure_mapping_form(p, writer):
+def _mapping_form(text):
     """把 `[]` / 空文档形态的 rules.yaml 升级成 `rules:` 映射形。
 
     从 `scripts/close_month.py` 原样搬来（演示脚手架曾写 `rules: []`，
@@ -218,7 +232,6 @@ def _ensure_mapping_form(p, writer):
     主账本的 rules.yaml 是带满注释的映射形，走不到这里——**文本追加而
     不是整文件重写，正是为了保住那些手写注释**。
     """
-    text = p.read_text(encoding="utf-8") if p.exists() else ""
     existing = yaml.safe_load(text)      # 不写 `or {}`：会把 [] 吞成 {}
     if isinstance(existing, dict):
         if not existing.get("rules"):
@@ -226,18 +239,14 @@ def _ensure_mapping_form(p, writer):
             # 追加下去 YAML 当场解析失败，整条提取链启动即败。搬进来时
             # 顺手补上——原实现只认「整份文档是 []」那一种形态
             fixed = re.sub(r"(?m)^(rules:)[ \t]*\[[ \t]*\][ \t]*$", r"\1", text)
-            if fixed != text:
-                _write_text(p, fixed, writer)
-        return existing
+            return fixed, existing
+        return text, existing
     header = "".join(l + "\n" for l in text.splitlines() if l.startswith("#"))
-    if writer is None:
-        p.parent.mkdir(parents=True, exist_ok=True)
-    _write_text(p, header + "rules:\n", writer)
-    return {"rules": []}
+    return header + "rules:\n", {"rules": []}
 
 
 def _quote(s):
-    return '"' + str(s).replace('"', '\\"') + '"'
+    return json.dumps(str(s), ensure_ascii=False)
 
 
 def append_rule(root, rule, path=None, *, writer=None):
@@ -255,6 +264,15 @@ def append_rule(root, rule, path=None, *, writer=None):
 
 
     p = Path(path) if path else rules_path(root)
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
+    updated = _append_text(text, rule)
+    if updated is None:
+        return False
+    _write_text(p, updated, writer)
+    return True
+
+
+def _append_text(text, rule):
     kws = [str(k) for k in (rule.get("keywords") or []) if str(k).strip()]
     account = str(rule.get("account") or "").strip()
     if not kws:
@@ -267,11 +285,11 @@ def append_rule(root, rule, path=None, *, writer=None):
         raise RuleError("规则必须有与目标类别一致的资金方向", "direction")
     guard_learning(kws, account=account, direction=direction)
 
-    existing = _ensure_mapping_form(p, writer)
+    text, existing = _mapping_form(text)
     have = {(tuple(str(k) for k in (r.get("keywords") or [])), r.get("account"), rule_direction(r))
             for r in (existing.get("rules") or [])}
     if (tuple(kws), account, direction) in have:
-        return False
+        return None
 
     lines = []
     comment = str(rule.get("comment") or "").strip()
@@ -286,13 +304,66 @@ def append_rule(root, rule, path=None, *, writer=None):
         v = rule.get(key)
         if v:
             lines.append(f"    {key}: {_quote(v)}")
-    appended = "".join(l + "\n" for l in lines)
-    if writer is None:
-        with open(p, "a", encoding="utf-8", newline="\n") as f:
-            f.write(appended)
+    if not text.endswith("\n"):
+        text += "\n"
+    return text + "".join(l + "\n" for l in lines)
+
+
+def edit_rule(root, index, body):
+    """Stage a keyword rule or change one flag without rewriting unrelated YAML."""
+    from core.contracts.period import MONTH
+
+    path = rules_path(root)
+    rev = rev_of(path)
+    if body.get("rev") != rev:
+        raise Conflict(rev)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    document = yaml.safe_load(text) or {}
+    original = document.get("rules") or []
+    expected = list(original)
+    if index is None:
+        keyword = body.get("keyword")
+        month = body.get("effective_from")
+        if not isinstance(keyword, str) or not keyword.strip() or not keyword.isprintable():
+            raise RuleError("请填写单行关键词", "keyword")
+        if not isinstance(month, str) or not MONTH.fullmatch(month):
+            raise RuleError("请选择有效的生效月份", "effective_from")
+        rule = dict(keywords=[keyword.strip()], account=body["account"], effective_from=month)
+        rule["direction"] = rule_direction(rule)
+        updated = _append_text(text, rule)
+        if updated is None:
+            raise RuleError("该关键词与分类已有规则，请检查现有规则", "keyword")
+        expected.append(rule)
     else:
-        writer.replace(p, p.read_bytes() + appended.encode("utf-8"))
-    return True
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool) or not 0 <= index < len(original):
+            raise RuleError("请选择有效的分类规则", "index")
+        # Use YAML offsets so comments, keyword lists and provenance remain intact.
+        sequence = next((v for k, v in yaml.compose(text).value if k.value == "rules"), None)
+        if not isinstance(sequence, yaml.SequenceNode) or len(sequence.value) != len(original):
+            raise RuleError("无法安全修改该规则文件", "index")
+        row = sequence.value[index]
+        flag = next((v for k, v in row.value if k.value == "enabled"), None)
+        value = str(enabled).lower()
+        if flag is not None:
+            updated = text[:flag.start_mark.index] + value + text[flag.end_mark.index:]
+        else:
+            start = row.start_mark
+            if row.flow_style:
+                updated = text[:start.index + 1] + f"enabled: {value}, " + text[start.index + 1:]
+            else:
+                updated = text[:start.index] + f"enabled: {value}\n" + " " * start.column + text[start.index:]
+        expected[index] = dict(original[index], enabled=enabled)
+    try:
+        if yaml.safe_load(updated) != {**document, "rules": expected}:
+            raise RuleError("无法安全修改该规则文件", "index")
+    except yaml.YAMLError as exc:
+        raise RuleError("无法安全修改该规则文件", "index") from exc
+    current = rev_of(path)
+    if current != rev:
+        raise Conflict(current)
+    _write_text(path, updated, None)
+    return list_rules(root)
 
 
 def delete_rule(root, index, rev=None, path=None, *, writer=None):
@@ -315,7 +386,7 @@ def delete_rule(root, index, rev=None, path=None, *, writer=None):
     except (TypeError, ValueError):
         raise RuleError(f"规则序号应为整数：{index}", "index")
 
-    rules = load_rules(path=p, include_generic=True)
+    rules = load_rules(path=p, include_generic=True, include_disabled=True)
     if not 0 <= idx < len(rules):
         raise RuleError(
             f"没有第 {idx} 条规则（当前共 {len(rules)} 条）", "index")
@@ -343,11 +414,6 @@ def delete_rule(root, index, rev=None, path=None, *, writer=None):
         start -= 1
     keep = lines[:start] + lines[end:]
     text = "".join(l + "\n" for l in keep)
-    if writer is None:
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        _write_text(tmp, text, None)
-        os.replace(tmp, p)
-    else:
-        _write_text(p, text, writer)
+    _write_text(p, text, writer)
     return {"deleted": {"index": idx, **rules[idx]},
             "rev": rev_of(p), "count": len(rules) - 1}

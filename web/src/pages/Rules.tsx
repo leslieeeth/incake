@@ -12,12 +12,17 @@ import {
 import { Pager, usePaged } from '../components/Pager'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
+import { AccountPicker } from '../components/AccountPicker'
+import { Field } from '../components/Field'
+import { MonthInput, localMonth } from '../components/MonthInput'
+import { Input } from '../components/ui/input'
+import { Checkbox } from '../components/ui/checkbox'
 import { Skeleton } from '../components/ui/skeleton'
 import { Banner } from '../components/layout/Banner'
 import { ReadNotice } from '../components/ReadNotice'
 import { useI18n } from '../i18n'
 
-const RULE_COLUMNS = 'sm:grid-cols-[minmax(0,2fr)_minmax(4.5rem,0.7fr)_minmax(0,1.5fr)_minmax(5rem,0.65fr)]'
+const RULE_COLUMNS = 'sm:grid-cols-[minmax(0,2fr)_minmax(4.5rem,0.7fr)_minmax(0,1.5fr)_10rem]'
 const RULE_TERM = 'mb-0.5 text-min text-ink-3 sm:sr-only'
 
 function conflictList(body: unknown): RuleList | null {
@@ -33,11 +38,12 @@ export function RulesPage() {
   const [commandError, setCommandError] = useState('')
   const [stale, setStale] = useState(false)
   const [selection, setSelection] = useState<{ index: number; revision: string } | null>(null)
+  const [draft, setDraft] = useState<{ keyword: string; account: string; effective_from: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const list = useRef<HTMLUListElement>(null)
   const returnIndex = useRef<number | null>(null)
   const confirming = selection && selection.revision === d?.rev ? selection.index : null
-  const canRemove = !busy && !rules.busy && !rules.error
+  const canChange = !busy && !rules.busy && !rules.error
   useLayoutEffect(() => {
     if (confirming !== null || returnIndex.current === null || busy || rules.busy) return
     const buttons = list.current?.querySelectorAll<HTMLButtonElement>('[data-rule-delete]')
@@ -54,15 +60,18 @@ export function RulesPage() {
     t('分类及生效期', 'Category and effective date'), t('操作', 'Actions')]
   const paged = usePaged<Rule>(d?.rules ?? [])
 
-  const remove = async (index: number) => {
-    if (!d || !canRemove || confirming !== index) return
+  const change = async (send: () => Promise<unknown>, removed?: number) => {
+    if (!canChange || (removed !== undefined && confirming !== removed)) return
     const context = readContext()
     setBusy(true)
     setCommandError('')
     setStale(false)
     try {
-      await queueApi.deleteRule(index, d.rev)
-      if (context === readContext()) returnIndex.current = index
+      await send()
+      if (context !== readContext()) return
+      if (removed !== undefined) returnIndex.current = removed
+      if (draft && paged.pager.size) paged.pager.onPage(Math.floor(paged.total / paged.pager.size) + 1)
+      setDraft(null)
     } catch (error) {
       if (context !== readContext()) return
       const fresh = error instanceof ApiError && error.status === 409 ? conflictList(error.body) : null
@@ -70,7 +79,7 @@ export function RulesPage() {
         acceptRead('/api/rules', fresh)
         setStale(true)
       } else {
-        setCommandError(publicErrorMessage(error, t('删除未完成，请刷新规则。', 'Removal incomplete. Reload the rules.')))
+        setCommandError(publicErrorMessage(error, t('规则未保存，请刷新后重试。', 'Changes could not be saved. Reload the rules.')))
         rules.retry()
       }
     } finally {
@@ -88,13 +97,40 @@ export function RulesPage() {
           {commandError && <Banner tone="bad">{commandError}</Banner>}
           {stale && <Banner tone="warn">{t('规则已变更，请重新选择。', 'Rules changed. Select a rule again.')}</Banner>}
 
+          {d && <div className="mb-5 grid gap-3">
+            <p className="m-0 text-sm text-ink-3">{t('规则变更会影响后续匹配，已入账分录不变。', 'Changes affect future matches. Posted entries stay unchanged.')}</p>
+            {draft ? <div className="grid gap-3 sm:grid-cols-3">
+              <Field label={t('关键词', 'Keyword')}>
+                <Input autoFocus value={draft.keyword} disabled={busy}
+                  onChange={e => setDraft({ ...draft, keyword: e.target.value })} />
+              </Field>
+              <Field label={t('收支类别', 'Category')}>
+                <AccountPicker groups={accounts.data?.groups ?? []} value={draft.account} disabled={busy}
+                  onPick={account => setDraft({ ...draft, account })} />
+              </Field>
+              <Field label={t('生效月份', 'Effective month')}>
+                <MonthInput value={draft.effective_from} disabled={busy} label={t('生效月份', 'Effective month')}
+                  onChange={effective_from => setDraft({ ...draft, effective_from })} />
+              </Field>
+              <div className="flex gap-2 sm:col-span-3">
+                <Button disabled={!canChange || !draft.keyword.trim() || !names.has(draft.account)}
+                  onClick={() => void change(() => queueApi.createRule(draft, d.rev))}>{t('保存规则', 'Save rule')}</Button>
+                <Button variant="outline" disabled={busy} onClick={() => { setDraft(null); setCommandError('') }}>{t('取消', 'Cancel')}</Button>
+              </div>
+            </div> : <Button className="justify-self-start" variant="outline" disabled={!canChange || confirming !== null}
+              onClick={() => setDraft({ keyword: '', account: '', effective_from: localMonth() })}>
+              {t('新增规则', 'Add rule')}
+            </Button>}
+            <ReadNotice error={accounts.error} retained={Boolean(accounts.data)} retry={accounts.retry} />
+          </div>}
+
           {!d && rules.busy ? (
             <div className="flex flex-col gap-2">
               {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-9 w-full" />)}
             </div>
           ) : d && d.rules.length === 0 ? (
             <p className="m-0 text-sm text-ink-3">
-              {t('暂无规则。可在核对交易时按关键词创建。', 'No rules yet. Select “Auto-categorize by keyword in future” when reviewing a transaction to create one.')}
+              {t('暂无规则。也可以在核对交易时按关键词创建。', 'No rules yet. You can also create a keyword rule when reviewing a transaction.')}
             </p>
           ) : d ? (
             <>
@@ -133,9 +169,15 @@ export function RulesPage() {
                       </div>
                       {confirming !== r.index && <div>
                         <dt className="sr-only">{columns[3]}</dt>
-                        <dd className="m-0" data-rule-column="actions">
+                        <dd className="m-0 flex flex-wrap items-center gap-3" data-rule-column="actions">
+                          <label className="flex items-center gap-1.5 text-sm">
+                            <Checkbox checked={r.enabled !== false} disabled={!canChange || !!draft || confirming !== null}
+                              onCheckedChange={enabled => void change(() => queueApi.setRuleEnabled(r.index, enabled, d.rev))} />
+                            {t('启用', 'Enabled')}
+                            <span className="sr-only">{r.keywords.join(', ')}</span>
+                          </label>
                           <Button type="button" size="sm" variant="danger"
-                            data-rule-delete={r.index} disabled={!canRemove}
+                            data-rule-delete={r.index} disabled={!canChange || !!draft}
                             onClick={() => { setSelection({ index: r.index, revision: d.rev }); setStale(false) }}>
                             {t('删除', 'Remove')}
                           </Button>
@@ -155,8 +197,8 @@ export function RulesPage() {
                                   }}>
                             {t('取消', 'Cancel')}
                           </Button>
-                          <Button type="button" size="sm" variant="danger-solid" disabled={!canRemove}
-                                  onClick={() => { void remove(r.index) }}>
+                          <Button type="button" size="sm" variant="danger-solid" disabled={!canChange}
+                                  onClick={() => { void change(() => queueApi.deleteRule(r.index, d.rev), r.index) }}>
                             {t('确认删除', 'Confirm removal')}
                           </Button>
                         </div>

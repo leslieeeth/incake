@@ -1041,22 +1041,28 @@ def get_rules():
     return jsonify(rules_mod.list_rules(_root()))
 
 
+@bp.post("/rules")
+@bp.patch("/rules/<int:index>")
 @bp.delete("/rules/<int:index>")
-def delete_rule(index):
-    """删掉第 `index` 条规则。`rev` 必带（查询参数或 JSON body）。
-
-    序号是「这条规则在文件里第几位」这一事实本身——顺序即优先级的一部分
-    （同级先命中者胜），所以拿一份过期的清单去删第 3 条，删掉的完全可能
-    是另一条。`rev` 不符 409 并**回全量**，让人重看再决定（契约 §1）。
-    """
+def change_rule(index=None):
     _accounts_write_guard()
-    body = request.get_json(silent=True) or {}
-    rev = request.args.get("rev") or body.get("rev")
-    if not rev:
-        return jsonify(error="Bad Request", field="rev",
-                       detail="删规则必须带 rev（从 GET /api/rules 取）"), 400
+    root = _root()
+    body = request.get_json(silent=True)
     try:
-        return jsonify(rules_mod.delete_rule(_root(), index, rev))
+        if request.method == "DELETE":
+            rev = request.args.get("rev") or (body.get("rev") if isinstance(body, dict) else None)
+            if not rev:
+                return jsonify(error="Bad Request", field="rev",
+                               detail="删规则必须带 rev（从 GET /api/rules 取）"), 400
+            return jsonify(rules_mod.delete_rule(root, index, rev))
+        if not isinstance(body, dict) or not isinstance(body.get("rev"), str):
+            abort(400, "请先刷新分类规则")
+        if index is None:
+            account = body.get("account")
+            allowed = review_query.allowed_accounts(root) - retired_accounts(root)
+            if not isinstance(account, str) or account not in allowed:
+                abort(400, "请选择当前账本可用的收支类别")
+        return jsonify(rules_mod.edit_rule(root, index, body))
     except rules_mod.Conflict as e:
         return jsonify(error="Conflict", reason="conflict", rev=e.rev,
                        detail=str(e), rules=rules_mod.list_rules(_root())), 409

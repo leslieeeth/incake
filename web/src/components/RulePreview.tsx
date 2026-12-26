@@ -96,6 +96,14 @@ export function RulePreview({
   }
 
   const p = currentResult
+  if (p.disabled_duplicate) {
+    return (
+      <p role="alert" className="mt-2 mb-0 text-min leading-notes text-warn" data-rule-preview>
+        {uiText('相同规则已停用。取消勾选自动分类或移除关键词即可只分类本笔。要恢复自动分类，请在「分类规则」中重新启用该规则。',
+          'This rule is disabled. Uncheck auto-categorization or remove the keywords to categorize only this payment. To resume automatic matching, re-enable the rule in Rules.')}
+      </p>
+    )
+  }
   return (
     <div className="mt-2 min-w-0 rounded-input bg-bg-neutral px-3.5 py-2.5" data-rule-preview>
       <Bar label={uiText('本月匹配', 'Matches this month')} n={p.total} />

@@ -245,8 +245,8 @@ def _patch_decisions_locked(root, month, rev, decisions, *, files, queries, incl
             if dec.get("add_rule") != previous.get("add_rule") or dec.get("account") != previous.get("account"):
                 try:
                     target = decision_model.rule_learning_target({**facts,"decision":dec})
-                    R.guard_learning(dec.get("add_rule"), account=target,
-                                     direction=R.transaction_direction(txn_map.get(gid)))
+                    R.guard_review_learning(root, dec.get("add_rule"), account=target,
+                                            direction=R.transaction_direction(txn_map.get(gid)))
                 except R.RuleError as exc:
                     raise Invalid(str(exc), field=f"{gid}.add_rule") from None
             try:
@@ -465,8 +465,8 @@ def set_override(root, month, tid, values, allowed=None, *, files, queries):
             transaction = raw_transactions(root, month,mode_of=queries.report_files.policy_files.matching_mode, source_reads=queries.source_reads).get(tid)
             facts = decision_model.item_of(transaction) if transaction is not None else {}
             target = rec.get("account") or facts.get("counter_account")
-            R.guard_learning(rec.get("add_rule"), account=target,
-                             direction=R.transaction_direction(transaction))
+            R.guard_review_learning(root, rec.get("add_rule"), account=target,
+                                    direction=R.transaction_direction(transaction))
         except R.RuleError as exc:
             raise Invalid(str(exc), field="add_rule") from None
     from core.domain import decision_rules as decision_model
@@ -648,9 +648,10 @@ def rule_preview(root, month, keywords, account, exclude_id=None, *, queries):
     from core.queue_projection import _rules
 
     kws = [k for k in (str(k).strip() for k in (keywords or [])) if k]
-    if not kws or not account:
+    disabled = bool(kws and isinstance(account, str) and (tuple(kws), account) in R.disabled_rule_keys(root))
+    if not kws or not account or disabled:
         return {"total": 0, "taken_by_higher": 0, "taken_by_same_earlier": 0,
-                "effective": 0, "duplicate_rule": False, "samples": []}
+                "effective": 0, "duplicate_rule": disabled, "disabled_duplicate": disabled, "samples": []}
 
 
 

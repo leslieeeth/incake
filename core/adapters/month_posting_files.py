@@ -67,11 +67,14 @@ class FileMonthPostingFiles:
         # 旧费用决定可能已学过规则。转为划转后只撤回同月、同来源学得的
         # 规则，手写规则与其他交易学得的规则保留。
         for index, rule in reversed(list(enumerate(self.rules.load_rules(
-                path=self.rules.rules_path(root))))):
+                path=self.rules.rules_path(root), include_generic=True, include_disabled=True)))):
             if (rule.get("learned_from") in transfer_ids
                     and rule.get("effective_from") == month):
                 self.rules.delete_rule(root, index, writer=writer)
         if new_rules:
+            # A rule may have been disabled after review. Never audit it as learned.
+            disabled = self.rules.disabled_rule_keys(root)
+            new_rules = [r for r in new_rules if (tuple(r["keywords"]), r["account"]) not in disabled]
             # 文本追加的实现搬进 `config/rules.append_rule`（B1 断点②）：
             # 改判路径（`core/queue_api.set_override` 的 `add_rule`）要学的是
             # 同一件事，两处各写一遍必然分叉——去重口径、`rules:` 空文档升级、

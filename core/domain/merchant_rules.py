@@ -150,9 +150,9 @@ def match_detail(narration, payee, rules, *, include_generic=False, direction=No
             "priority": priority if account else 0, "rule_index": idx}
 
 
-def active_rules(rows, month):
-    return [row for row in rows if month is None or not row["effective_from"]
-            or row["effective_from"] <= month]
+def active_rules(rows, month, *, include_disabled=False):
+    return [row for row in rows if (include_disabled or row.get("enabled", True))
+            and (month is None or not row["effective_from"] or row["effective_from"] <= month)]
 
 
 def transaction_direction(txn):
@@ -171,6 +171,7 @@ def decode_rows(document):
             "account": r["account"],
             "direction": rule_direction(r),
             "priority": int(r.get("priority", 0)),
+            **({"enabled": False} if r.get("enabled") is False else {}),
             **({"starter": True} if r.get("starter") is True else {}),
             "effective_from": (str(r["effective_from"])
                                 if r.get("effective_from") else None),

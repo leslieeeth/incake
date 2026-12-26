@@ -25,6 +25,7 @@ def _rules(root, month, doc, transactions, rows):
     from core.domain import decision_rules as decision_model
     rules = [dict(r, _origin="persisted_rule", _source_id=r.get("learned_from"))
              for r in R.load_rules(path=Path(root)/"config/rules.yaml", month=month)]
+    disabled = None
     for item in doc.get("items") or []:
         d=item.get("decision") or {};tid=item.get("id");txn=transactions.get(tid)
         if tid in getattr(rows,'approved_records',{}):continue
@@ -40,6 +41,10 @@ def _rules(root, month, doc, transactions, rows):
         if record in (doc.get("learned_rules") or []):
             continue
         if not target or not keywords or any(r["account"]==target and r["keywords"]==keywords for r in rules):
+            continue
+        if disabled is None:
+            disabled = R.disabled_rule_keys(root)
+        if (tuple(keywords), target) in disabled:
             continue
         direction = R.transaction_direction(txn)
         if not R.direction_allows({"account": target}, direction):
