@@ -76,15 +76,13 @@ jobs:
           assets="$RUNNER_TEMP/assets"
           mkdir -p "$out"
           mkdir "$assets"
-          "$runtime/bin/python3.12" -IB packaging/mac_release.py build "$runtime" "$out/incake.app" "$version" --release
+          bash packaging/prepare_mcp_sdk.sh "$RUNNER_TEMP/mcp-sdk"
+          "$runtime/bin/python3.12" -IB packaging/mac_release.py build "$runtime" "$out/incake.app" "$version" --release \
+            --mcp-sdk "$RUNNER_TEMP/mcp-sdk/LedgerMCP/sdk"
           git archive --format=zip --prefix="incake-$version/" "$GITHUB_SHA" -o "$assets/incake-$version-source.zip"
           package="$assets/incake-$version-macos-arm64.zip"
           ditto -c -k --keepParent --norsrc "$out/incake.app" "$package"
-          sdk_archive="$RUNNER_TEMP/mcp-reference.zip"
-          curl -fsSL --retry 3 -o "$sdk_archive" "https://github.com/leslieeeth/incake/releases/download/v0.1.0-beta.4.2/incake-0.1.0-beta.4.2-mcp-macos-arm64.zip"
-          echo "30f0f2324cba28179dfc5c8c884d943055ad3369d161619b7786172b850e4efb  $sdk_archive" | shasum -a 256 -c -
-          ditto -x -k "$sdk_archive" "$RUNNER_TEMP/mcp-sdk"
-          python3 -IB packaging/build_local_mcp.py --sdk-dir "$RUNNER_TEMP/mcp-sdk/LedgerMCP/sdk" --version "$version" --output "$assets/incake-$version-mcp-macos-arm64.zip"
+          cp "$out/incake.app/Contents/Resources/incake-$version-mcp-macos-arm64.zip" "$assets/"
           INCAKE_RELEASES_TOKEN="$catalog_token" python3 -ISB tools/macos_release_gate.py check "$version" "$gate" --package "$package"
           cp "$gate/verified.json" "$assets/verified.json"
           app="$gate/candidate/incake.app"

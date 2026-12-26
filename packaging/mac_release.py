@@ -1,5 +1,6 @@
 """Prepare the Apple Silicon runtime and assemble the desktop application."""
 import argparse
+import asyncio
 import base64
 import csv
 from hashlib import sha256
@@ -7,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -56,7 +58,7 @@ def check_runtime(runtime):
     return site
 
 
-def build(runtime, output, version, *, release=False, assembler=None):
+def build(runtime, output, version, *, release=False, assembler=None, mcp_sdk=None):
     import build_macos
     import third_party_notices
     root = HERE.parent
@@ -68,6 +70,7 @@ def build(runtime, output, version, *, release=False, assembler=None):
             sha256(notices).hexdigest() != manifest["THIRD_PARTY_NOTICES.txt"]
             or third_party_notices.read(root, "THIRD_PARTY_NOTICES.txt") != notices):
         raise ValueError("rebuild notices for changed dependencies")
+    archive_name = f"incake-{version}-mcp-macos-arm64.zip"
     make_icon = build_macos.build_icon
 
     def resources(dest):
@@ -96,6 +99,10 @@ def build(runtime, output, version, *, release=False, assembler=None):
             shutil.copyfile(source, target)
         (folder / "THIRD_PARTY_NOTICES.txt").write_bytes(notices)
 
+        if mcp_sdk is not None:
+            import build_local_mcp
+            build_local_mcp.build(dest / archive_name, mcp_sdk, version)
+
     build_macos.build_icon = resources
     try:
         folder = "incake" if release else "incake Development"
@@ -104,6 +111,16 @@ def build(runtime, output, version, *, release=False, assembler=None):
                           version, identifier, runtime_dir=runtime)
     finally:
         build_macos.build_icon = make_icon
+    if mcp_sdk is not None:
+        # Exercise the actual embedded archive without installing to the builder's home.
+        sys.path.insert(0, str(root / "tools"))
+        import check_desktop_release as pair
+        archive = output / "Contents/Resources" / archive_name
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = pair.unpack_pair(archive, version, Path(tmp)) / "sdk"
+            if not release:
+                pair.check_native_extensions(sdk)
+                print(json.dumps(asyncio.run(pair.verify(output, sdk)), sort_keys=True))
 
 
 if __name__ == "__main__":
@@ -118,6 +135,7 @@ if __name__ == "__main__":
         app.add_argument(name, type=Path)
     app.add_argument("version")
     app.add_argument("--release", action="store_true", help="Use the public app identity and data location")
+    app.add_argument("--mcp-sdk", type=Path, help="Bundle the offline MCP installer before signing")
     app.set_defaults(action=build)
     options = vars(parser.parse_args())
     options.pop("action")(**options)

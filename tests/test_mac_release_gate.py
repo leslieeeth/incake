@@ -59,7 +59,7 @@ def test_catalog_credentials_are_scoped_to_the_release_api(monkeypatch):
     assert gate._catalog_reader() is gate.fetch
 
 
-@pytest.mark.parametrize("mode", ["headless", "native", "failed-image"])
+@pytest.mark.parametrize("mode", ["headless", "native", "failed-image", "missing-mcp", "different-mcp"])
 def test_release_image_uses_checked_zip_bundle(tmp_path, monkeypatch, mode):
     import check_desktop_release as paired
     import check_macos_native as native
@@ -90,6 +90,15 @@ def test_release_image_uses_checked_zip_bundle(tmp_path, monkeypatch, mode):
 
     monkeypatch.setattr(gate.subprocess, "run", build)
     receipt = tmp_path / "verified.json"
+    embedded = tmp_path / "candidate/incake.app/Contents/Resources" / companion.name
+    embedded.parent.mkdir(parents=True)
+    if mode != "missing-mcp":
+        embedded.write_bytes(b"other" if mode == "different-mcp" else companion.read_bytes())
+    if mode in ("missing-mcp", "different-mcp"):
+        with pytest.raises(RuntimeError, match="embedded MCP"):
+            gate.check(version, tmp_path, package, True)
+        assert not receipt.exists() and not checked
+        return
     if mode == "failed-image":
         with pytest.raises(subprocess.CalledProcessError):
             gate.check(version, tmp_path, package, True)

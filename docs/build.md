@@ -30,8 +30,9 @@ the artifacts.
 On GitHub, choose **Actions → Build Apple Silicon development app → Run workflow**,
 select the branch, version and format (default `both`). Download the artifact from the run
 within seven days. This manual workflow uses the same script. The ad hoc
-signed app uses the separate `incake Development` data folder. It does not
-include the optional MCP companion or qualify as a paired release.
+signed app uses the separate `incake Development` data folder. The build embeds an offline MCP ZIP before signing and tests its SDK against
+a disposable demo over stdio. This does not register a client. The installer
+requires the release app identity, so development builds are for testing only.
 
 ## Manual build steps
 
@@ -57,7 +58,8 @@ uv pip install --python "$py" --link-mode copy --target "$work/site" --only-bina
 "$py" -IB packaging/mac_release.py stage "$work/site" "$work/selected"
 "$py" -B packaging/_macos_runtime.py --python-prefix "$work/python" --site-packages "$work/selected" --output "$work/runtime" --check-native
 "$py" -IB tools/check_distribution_deps.py --root . --site-packages "$work/runtime/lib/python3.12/site-packages"
-"$py" -B packaging/mac_release.py build "$work/runtime" "$work/incake.app" "$VERSION"
+bash packaging/prepare_mcp_sdk.sh "$work/mcp-sdk"
+"$py" -B packaging/mac_release.py build "$work/runtime" "$work/incake.app" "$VERSION" --mcp-sdk "$work/mcp-sdk/LedgerMCP/sdk"
 ~~~
 
 The source inventory pins application inputs before building. Recreate the

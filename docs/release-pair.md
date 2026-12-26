@@ -19,14 +19,13 @@
 
 ## DMG 交付
 
-原生 `check` 验收通过后，从候选 ZIP 解出的同一份 `incake.app` 生成同目录的 `incake-$VERSION-macos-arm64.dmg`。不要重建或重新签名。只读挂载后核对应用签名、文件内容、文件权限、符号链接目标和指向 `/Applications` 的链接，卸载成功后将文件名和 SHA-256 写入 `verified.json` 的 `dmg` 字段。`headless` 不生成 DMG。MCP 仍使用独立 ZIP。
+原生 `check` 验收通过后，从候选 ZIP 解出的同一份 `incake.app` 生成同目录的 `incake-$VERSION-macos-arm64.dmg`。不要重建或重新签名。只读挂载后核对应用签名、文件内容、文件权限、符号链接目标和指向 `/Applications` 的链接，卸载成功后将文件名和 SHA-256 写入 `verified.json` 的 `dmg` 字段。`headless` 不生成 DMG。MCP ZIP 在签名前放入应用的 `Contents/Resources`。首次打包时，从已签名应用中将该 ZIP 原样复制到全新的交付目录，作为独立下载件。验收时两者的 SHA-256 必须一致。
 
 ## 本地复验
 
-使用 Python 3.12，先运行 `python3 --version` 确认当前解释器版本。在已核实的源码树中运行。VERSION 为不含 v 的完整应用版本，ARTIFACTS 为包含 Mac ZIP 的交付目录，SDK 为经审计的依赖副本，WORK 为准备历史版本的独立目录。
+使用 Python 3.12，先运行 `python3 --version` 确认当前解释器版本。在已核实的源码树中运行。VERSION 为不含 v 的完整应用版本，ARTIFACTS 为已包含 Mac ZIP 和独立 MCP ZIP 的交付目录，WORK 为准备历史版本的独立目录。复验时保留两份原始交付件，不要从应用中重新提取或覆盖独立包。
 
 ~~~sh
-python3 -IB packaging/build_local_mcp.py --sdk-dir "$SDK" --version "$VERSION" --output "$ARTIFACTS/incake-$VERSION-mcp-macos-arm64.zip"
 python3 -IB tools/check_desktop_release.py "$VERSION" "$ARTIFACTS/incake-$VERSION-macos-arm64.zip"
 python3 -ISB tools/macos_release_gate.py prepare "$VERSION" "$WORK"
 python3 -ISB tools/macos_release_gate.py headless "$VERSION" "$WORK" --package "$ARTIFACTS/incake-$VERSION-macos-arm64.zip"

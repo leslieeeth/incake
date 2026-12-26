@@ -115,6 +115,9 @@ def check(candidate, work, package, native):
         upgrade.verify_app(app, version)
         builds.append(app)
     target = unpack(package, work / "candidate", candidate)
+    embedded = target / "Contents/Resources" / companion.name
+    require(embedded.is_file() and not embedded.is_symlink() and digest(embedded) == initial_mcp,
+            "embedded MCP archive missing or different from companion")
     pair_report = paired.check_pair(target, candidate, companion)
     require(initial_mcp == pair_report["sha256"], "MCP ZIP changed before checks")
     matrix([*builds, target])

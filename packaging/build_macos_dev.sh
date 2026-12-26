@@ -46,7 +46,9 @@ uv pip install --python "$py" --link-mode copy --target "$work/site" --only-bina
 "$py" -IB tools/check_distribution_deps.py --root . --site-packages "$work/runtime/lib/python3.12/site-packages"
 name="incake Development"
 app="$work/$name.app"
-"$py" -B packaging/mac_release.py build "$work/runtime" "$app" "$VERSION"
+bash packaging/prepare_mcp_sdk.sh "$work/mcp-sdk"
+"$py" -B packaging/mac_release.py build "$work/runtime" "$app" "$VERSION" \
+    --mcp-sdk "$work/mcp-sdk/LedgerMCP/sdk"
 
 cd "$assets"
 base="incake-$VERSION-dev-macos-arm64"
