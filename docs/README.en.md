@@ -4,9 +4,7 @@
 
 incake is an open-source personal finance app that runs on your Mac. Reconcile each account in its own currency, see your net worth in one currency and separate spending from investment returns and exchange rate changes.
 
-[**Download for Mac**](https://github.com/leslieeeth/incake/releases/download/v0.1.0-beta.4.3/incake-0.1.0-beta.4.3-macos-arm64.zip)　[Installation](install.md#english)　[Quick start](#quick-start)　[Supported statements](#imports)　[中文](../README.md)
-
-Beta 4.3 requires an Apple Silicon Mac. Check the [SHA-256 digest](https://github.com/leslieeeth/incake/releases/download/v0.1.0-beta.4.3/SHA256SUMS) before installing. The app is ad hoc signed and has not been notarized by Apple.
+**Mac**　[DMG](https://github.com/leslieeeth/incake/releases/download/v0.1.0-beta.4.3/incake-0.1.0-beta.4.3-macos-arm64.dmg)　[ZIP](https://github.com/leslieeeth/incake/releases/download/v0.1.0-beta.4.3/incake-0.1.0-beta.4.3-macos-arm64.zip)　[Website and demo](https://incake.app/en)　[Installation](install.md#english)　[Quick start](#quick-start)　[Supported statements](#imports)　[中文](../README.md)
 
 ![July overview in the demo ledger showing book net worth, daily valuations and cash activity](screenshots/overview-en.png)
 
@@ -64,6 +62,6 @@ The local MCP server defaults to read-only access to your main ledger. It stays 
 
 Your ledger and statements stay on your Mac. Connecting online accounts or checking for format updates contacts the relevant service. [Data and privacy](../SECURITY.md)
 
-[Website](https://incake.app/en)　[Contribute a format](https://github.com/leslieeeth/incake-connectors#contribute)　[Report an issue](https://github.com/leslieeeth/incake/issues)　[Build from source](build.md)
+[Contribute a format](https://github.com/leslieeeth/incake-connectors#contribute)　[Report an issue](https://github.com/leslieeeth/incake/issues)　[Build from source](build.md)
 
 [AGPL-3.0-only](../LICENSE)　[MIT connectors](../incake_connectors/LICENSE)　[Third-party notices](../THIRD_PARTY_NOTICES.txt)　[Branding](../BRANDING.md)
