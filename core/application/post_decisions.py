@@ -170,9 +170,7 @@ def _prepare_decisions(root, month, txns, *, files, say, refund_files):
         direction = R.transaction_direction(final_e)
         if not R.direction_allows({"account": legs[0].account}, direction):
             return
-        learned_record={"source_id":tid,"account":legs[0].account,
-                        "keywords":[str(k) for k in keywords]}
-        if learned_record in (data.get("learned_rules") or []):
+        if review_decisions.learning_consumed(data, tid, legs[0].account, keywords):
             return
         effects.new_rules.append({
             "keywords": [str(k) for k in keywords],
@@ -335,9 +333,7 @@ def _prepare_decisions(root, month, txns, *, files, say, refund_files):
         rule_keywords = R.safe_rule({"keywords": d.get("add_rule") or []})["keywords"]
         direction = R.transaction_direction(e)
         if rule_target and rule_keywords and R.direction_allows({"account":rule_target}, direction):
-            learned_record={"source_id":tid,"account":rule_target,
-                            "keywords":[str(k) for k in rule_keywords]}
-            if learned_record not in (data.get("learned_rules") or []):
+            if not review_decisions.learning_consumed(data, tid, rule_target, rule_keywords):
                 effects.new_rules.append({
                 "keywords": [str(k) for k in rule_keywords],
                 "account": rule_target,

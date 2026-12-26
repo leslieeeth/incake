@@ -51,6 +51,14 @@ def overrides(data):
     return ov if isinstance(ov, dict) else {}
 
 
+def learning_consumed(document, source_id, account, keywords):
+    """A prior Apply already resolved this request, even if its rule was later edited."""
+    return any(record.get("source_id") == source_id and record.get("account") == account
+               and set(record["keywords"]) == set(keywords)
+               for field in ("learned_rules", "skipped_rules")
+               for record in document.get(field) or ())
+
+
 def pending_balances(data):
     """尚未抄录的月末余额科目名。
 

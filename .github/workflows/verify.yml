@@ -53,13 +53,13 @@ jobs:
           npm --prefix web run build
           git diff --exit-code --stat -- scripts/webstatic/app
           export LEDGER_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          node --test tests/frontend_statement_formats.test.mjs tests/frontend_first_statement.test.mjs tests/frontend_mcp_settings.test.mjs
+          node --test tests/frontend_statement_formats.test.mjs tests/frontend_first_statement.test.mjs tests/frontend_mcp_settings.test.mjs tests/frontend_rules.test.mjs
       - name: Install release test dependencies
         run: python3 -m pip install -q -r requirements-test.txt ./vendor/china_bean_importers pandas==2.3.3
       - name: Verify first statements and same-version revision guards
         run: |
           python3 -B tests/fixtures/build_pdfs.py
-          python3 -B -m pytest -q -p no:cacheprovider tests/test_statement_registration.py tests/test_macos_revision_gate.py
+          python3 -B -m pytest -q -p no:cacheprovider tests/test_statement_registration.py tests/test_macos_revision_gate.py tests/test_community_pipeline.py tests/test_rule_management.py
       - name: Verify device settings, identity and offline recovery
         run: python3 -B -m pytest -q -p no:cacheprovider tests/test_desktop_continuity.py tests/test_mac_release_gate.py tests/test_desktop_release_pair.py tests/test_mcp_install_binding.py tests/test_mcp_settings.py tests/test_local_mcp_build.py
       - name: Test a private signed build and replay the upgrade and rollback

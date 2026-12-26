@@ -802,6 +802,9 @@ export interface RulePreview {
   effective: number
   duplicate_rule: boolean
   disabled_duplicate?: boolean
+  future_duplicate?: string
+  conflicting_account?: string
+  pending_duplicate?: boolean
   samples: {
     id: string; date: string; payee: string; narration: string
     display_narration: string

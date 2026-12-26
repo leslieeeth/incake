@@ -50,8 +50,11 @@ export const queueApi = {
 
   rules: () => requestJson<RuleList>('/api/rules'),
 
-  createRule: (rule: { keyword: string; account: string; effective_from: string }, rev: string) =>
+  createRule: (rule: { keyword: string; account: string } | { keywords: string[]; account: string }, rev: string) =>
     writeJson<RuleList>('/api/rules', { method: 'POST', body: JSON.stringify({ ...rule, rev }) }, 'all'),
+
+  updateRule: (index: number, rule: { keywords: string[]; account: string }, rev: string) =>
+    writeJson<RuleList>(`/api/rules/${index}`, { method: 'PATCH', body: JSON.stringify({ ...rule, rev }) }, 'all'),
 
   setRuleEnabled: (index: number, enabled: boolean, rev: string) =>
     writeJson<RuleList>(`/api/rules/${index}`, { method: 'PATCH', body: JSON.stringify({ enabled, rev }) }, 'all'),

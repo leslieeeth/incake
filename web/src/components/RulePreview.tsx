@@ -42,9 +42,10 @@ function statusText(s: Preview['samples'][number], t: Translate): string {
 }
 
 export function RulePreview({
-  month, keywords, account, excludeId,
+  month, keywords, account, excludeId, onBlocked, onOnlyThis,
 }: {
   month: string; keywords: string[]; account: string; excludeId?: string
+  onBlocked?: (blocked: boolean) => void; onOnlyThis?: () => void
 }) {
   const { locale, t: uiText } = useI18n()
 
@@ -78,9 +79,14 @@ export function RulePreview({
     return () => { stale = true; clearTimeout(timer) }
   }, [requestKey])
 
+  const currentResult = result?.key === requestKey ? result.data : null
+  const blocked = valid && (!currentResult || currentResult.duplicate_rule)
+  useEffect(() => {
+    onBlocked?.(blocked)
+    return () => onBlocked?.(false)
+  }, [blocked, onBlocked])
   if (!valid) return null
 
-  const currentResult = result?.key === requestKey ? result.data : null
   const currentFailure = failure?.key === requestKey ? failure : null
   if (!currentResult) {
     return (
@@ -96,12 +102,23 @@ export function RulePreview({
   }
 
   const p = currentResult
-  if (p.disabled_duplicate) {
+  if (p.duplicate_rule) {
+    const message = p.disabled_duplicate
+      ? uiText('相同规则已停用。', 'This rule is disabled.')
+      : p.future_duplicate
+        ? uiText(`已有规则从 ${p.future_duplicate} 起生效。`, `An existing rule starts in ${p.future_duplicate}.`)
+        : p.pending_duplicate
+          ? uiText('另一笔交易已指定这组关键词。', 'Another transaction already uses these keywords.')
+          : p.conflicting_account
+            ? uiText('这组关键词已用于其他类别。', 'These keywords already point to a different category.')
+            : uiText('规则已存在。', 'This rule already exists.')
     return (
-      <p role="alert" className="mt-2 mb-0 text-min leading-notes text-warn" data-rule-preview>
-        {uiText('相同规则已停用。取消勾选自动分类或移除关键词即可只分类本笔。要恢复自动分类，请在「分类规则」中重新启用该规则。',
-          'This rule is disabled. Uncheck auto-categorization or remove the keywords to categorize only this payment. To resume automatic matching, re-enable the rule in Rules.')}
-      </p>
+      <div data-rule-preview className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-min">
+        <span role="alert" className="text-warn">{message}</span>
+        {onOnlyThis
+          ? <Button type="button" variant="link" size="sm" onClick={onOnlyThis}>{uiText('仅分类本笔', 'Only this transaction')}</Button>
+          : <span>{uiText('移除关键词可仅分类本笔。', 'Remove the keywords to categorize only this transaction.')}</span>}
+      </div>
     )
   }
   return (
@@ -112,9 +129,6 @@ export function RulePreview({
       {p.total > 0 && p.effective === 0
         ? <p className="m-0 py-0.5 text-min text-ink-3">{uiText("本月预计没有类别变化。", "No category changes expected this month.")}</p>
         : <Bar label={uiText("本月预计改变类别", "Expected category changes this month")} n={p.effective} tone={p.effective > 0 ? 'text-pos' : 'text-ink-3'} />}
-      {p.duplicate_rule && (
-        <p className="mt-2 mb-0 text-tiny leading-notes text-warn">{uiText('规则已存在。', 'Rule already exists.')}</p>
-      )}
       {p.total > RULE_PREVIEW_WIDE && <p className="mt-2 mb-0 text-tiny leading-notes text-neg">{uiText('匹配过多，可细化关键词。', 'Narrow the keyword to reduce matches.')}</p>}
 
       {p.samples.length > 0 && (

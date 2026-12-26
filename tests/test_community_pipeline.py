@@ -268,8 +268,8 @@ def test_manage_category_rules(tmp_path):
     path.write_text("# retain me\nrules:\n" + indent(yaml.safe_dump(starter, sort_keys=False), "  "))
     url = '/api/rules'
     initial = client.get(url).json
-    draft = dict(keyword=r'Book "A"\B', account='Expenses:Books', effective_from=MONTH, rev=initial['rev'])
-    for invalid in [dict(keyword=' '), dict(keyword='refund'), dict(account=BANK), dict(effective_from='2026-13')]:
+    draft = dict(keyword=r'Book "A"\B', account='Expenses:Books', rev=initial['rev'])
+    for invalid in [dict(keyword=' '), dict(keyword='refund'), dict(account=BANK), dict(effective_from=MONTH)]:
         assert client.post(url, json={**draft, **invalid}).status_code == 400
     added = client.post(url, json=draft)
     assert added.status_code == 200, added.json
@@ -281,8 +281,8 @@ def test_manage_category_rules(tmp_path):
     assert result.status_code == 200, result.json
     listed = client.get(url).json
     assert listed['rules'][0]['enabled'] is False
-    assert not rules_for(tmp_path, '2026-07')
     active = rules_for(tmp_path, MONTH)
+    assert rules_for(tmp_path, '2026-07') == active
     assert active == rules.load_rules(path, month=MONTH)
     assert [r['keywords'] for r in active] == [[draft['keyword']]]
     assert active[0]['direction'] == 'out'
@@ -290,7 +290,9 @@ def test_manage_category_rules(tmp_path):
     assert deleted['deleted']['account'] == 'Expenses:Books'
     assert not rules.load_rules(path)
     assert client.patch(url+'/0', json=dict(rev=deleted['rev'], enabled=True)).status_code == 200
-    assert client.get(url).json['rules'] == initial['rules']
+    restored, = client.get(url).json['rules']
+    assert restored['keywords'] == starter[0]['keywords'] and restored.get('enabled', True)
+    assert restored['account'] == starter[0]['account']
     assert rules_for(tmp_path, MONTH)[0]['starter']
     assert '# retain me' in path.read_text()
 
@@ -307,7 +309,7 @@ def test_disabled_rule_learning(tmp_path, disabled_before_save):
     account = 'Expenses:Books'
 
     def add_disabled_rule():
-        added = client.post(url, json=dict(keyword='Bistro', account=account, effective_from=MONTH,
+        added = client.post(url, json=dict(keyword='Bistro', account=account,
                                            rev=client.get(url).json['rev'])).json
         return client.patch(url+'/0', json=dict(rev=added['rev'], enabled=False)).json['rev']
 
@@ -345,3 +347,148 @@ def test_disabled_rule_learning(tmp_path, disabled_before_save):
     assert not rules_for(tmp_path, '2026-09')
     assert client.patch(url+'/0', json=dict(rev=rev, enabled=True)).status_code == 200
     assert rules.match('Bistro', '', rules_for(tmp_path, '2026-09'), direction='out') == account
+
+
+@pytest.fixture
+def bistro_review(tmp_path):
+    """Two unrelated, unclassified payments from an already extracted month."""
+    client = client_for(tmp_path)
+    (tmp_path / 'ledger' / f'extracted-{MONTH}.bean').write_text(''.join(
+        f'{MONTH}-{day} * "Bistro" #confirmation-needed\n'
+        f'  {BANK} -12.50 CNY\n  Expenses:Uncategorized 12.50 CNY\n\n' for day in (11, 12)))
+    (tmp_path / 'review').mkdir()
+    (tmp_path / 'review' / f'{MONTH}.yaml').write_text(f'month: {MONTH}\nitems: []\n')
+    queue = f'/api/queue/{MONTH}'
+    first, second = [g['id'] for g in client.get(queue).json['groups']]
+
+    def save(decisions):
+        return client.patch(queue, json=dict(rev=client.get(queue).json['rev'], decisions=decisions))
+
+    def preview(account='Expenses:Books', keywords=('Bistro',), exclude=first):
+        return client.post(queue + '/rule-preview', json=dict(
+            keywords=keywords, account=account, exclude_id=exclude)).json
+
+    return client, first, second, save, preview
+
+
+@pytest.mark.parametrize('before_save', [True, False])
+@pytest.mark.parametrize('category', ['Expenses:Books', 'Expenses:Food'])
+def test_learning_cannot_bring_a_future_rule_forward(tmp_path, bistro_review, before_save, category):
+    from core.adapters.import_rule_files import rules_for
+    from core.application.saved_review import saved_queue
+
+    client, first, second, save, preview = bistro_review
+    decision = dict(account='Expenses:Books', add_rule=['Bistro'])
+    path = tmp_path / 'config/rules.yaml'
+    if not before_save:
+        assert preview()['effective'] == 1
+        assert save({first: decision}).status_code == 200
+    path.write_text(f'rules:\n  - keywords: [Bistro]\n    account: {category}\n    effective_from: "2026-09"\n')
+    original = path.read_bytes()
+    notice = preview()
+    assert notice['duplicate_rule'] and notice['future_duplicate'] == '2026-09'
+    assert not notice['disabled_duplicate'] and not notice['effective'] and not notice['samples']
+    if category != decision['account']:
+        assert notice['conflicting_account'] == category
+    if before_save:
+        assert save({first: decision}).status_code == 400
+        assert save({first: dict(decision, add_rule=[])}).status_code == 200
+    assert client.post('/api/runs', json=dict(month=MONTH, stage='apply')).json['code'] == 'entries_unconfirmed'
+    assert save({second: dict(account='Expenses:Books')}).status_code == 200
+    for _ in range(2):
+        run(client, 'apply')
+        posted(tmp_path, 'Expenses:Books')
+        assert path.read_bytes() == original
+        queue = saved_queue(tmp_path, MONTH)
+        assert not queue.get('learned_rules')
+        assert bool(queue.get('skipped_rules')) == (not before_save)
+    assert not rules_for(tmp_path, MONTH)
+    assert rules_for(tmp_path, '2026-09')[0]['account'] == category
+    if not before_save:
+        # Removing a rule cannot reactivate a request previously skipped at posting.
+        rev = client.get('/api/rules').json['rev']
+        assert client.delete('/api/rules/0', query_string=dict(rev=rev)).status_code == 200
+        run(client, 'apply')
+        assert not rules_for(tmp_path, '2026-09')
+
+
+@pytest.mark.parametrize('disabled', [True, False])
+def test_learning_checks_whole_keyword_group_and_direction(tmp_path, bistro_review, disabled):
+    from core.application import review_commands
+    from core.composition.review_writes import review_files
+
+    client, first, second, save, preview = bistro_review
+    (tmp_path / 'config/rules.yaml').write_text(
+        'rules:\n  - keywords: [Bistro, Cafe]\n    account: Expenses:Food\n'
+        f'    enabled: {str(not disabled).lower()}\n    priority: -1\n    starter: true\n')
+    words = ['Cafe', 'Bistro', 'Cafe']
+    assert preview('Expenses:Food', words)['duplicate_rule']
+    conflict = preview('Expenses:Books', words)
+    assert conflict['disabled_duplicate'] is disabled
+    assert conflict['conflicting_account'] == 'Expenses:Food'
+    assert not preview('Income:FXGainLoss', words)['duplicate_rule']
+    assert not preview('Expenses:Books', ['BISTRO', 'Cafe'])['duplicate_rule']
+    for target in ('Expenses:Books', 'Expenses:Food'):
+        decision = dict(account=target, add_rule=words)
+        assert save({first: decision}).status_code == 400
+        with pytest.raises(review_commands.Invalid):
+            review_commands.set_override(tmp_path, MONTH, first, decision, files=review_files, queries=queries)
+    # A partial overlap can still beat a low-priority starter rule.
+    assert preview()['effective'] == 1
+    assert save({first: dict(account='Expenses:Books', add_rule=['Bistro'])}).status_code == 200
+    run(client, 'apply')
+    posted(tmp_path, 'Expenses:Books')
+
+
+def test_pending_learning_and_explicit_edit_survive_reapply(tmp_path, bistro_review):
+    from core.application.saved_review import saved_queue
+    from core.adapters.import_rule_files import rules_for
+
+    client, first, second, save, preview = bistro_review
+    teaching = dict(account='Expenses:Books', add_rule=['Bistro'])
+    other = dict(account='Expenses:Food', add_rule=['Bistro'])
+    assert save({first: teaching, second: other}).status_code == 400
+    assert preview()['effective'] == 1
+    assert save({first: teaching}).status_code == 200
+    assert not preview()['duplicate_rule']
+    assert preview(exclude=second)['pending_duplicate']
+    assert preview('Expenses:Food', exclude=second)['conflicting_account'] == 'Expenses:Books'
+    assert save({second: other}).status_code == 400
+    # Preserve the second payment's human category while editing the learned rule.
+    assert save({second: dict(account='Expenses:Books')}).status_code == 200
+    for _ in range(2):
+        run(client, 'apply')
+        posted(tmp_path, 'Expenses:Books')
+        learned, = saved_queue(tmp_path, MONTH)['learned_rules']
+        assert learned == dict(source_id=first, account='Expenses:Books', keywords=['Bistro'])
+    assert not rules_for(tmp_path, '2026-07')
+    assert rules_for(tmp_path, MONTH)[0]['learned_from'] == first
+    assert rules_for(tmp_path, '2026-09')[0]['account'] == 'Expenses:Books'
+    url = '/api/rules'
+    changed = client.patch(url + '/0', json=dict(rev=client.get(url).json['rev'],
+                                                 keyword='Cafe', account='Expenses:Food'))
+    assert changed.status_code == 200, changed.json
+    assert save({first: dict(note='checked')}).status_code == 200
+    run(client, 'apply')
+    posted(tmp_path, 'Expenses:Books')
+    edited, = rules_for(tmp_path, MONTH)
+    assert edited['keywords'] == ['Cafe'] and edited['account'] == 'Expenses:Food'
+    assert not edited['learned_from']
+    assert client.delete(url + '/0', query_string=dict(rev=changed.json['rev'])).status_code == 200
+    run(client, 'apply')
+    assert not rules_for(tmp_path, MONTH)
+
+
+def test_learning_input_validation_and_just_this_entry(bistro_review):
+    client, first, second, save, preview = bistro_review
+    queue = f'/api/queue/{MONTH}'
+    account = 'Expenses:Books'
+    for words in ('Bistro', ['line\nbreak'], ['A\tB'], [1], ['refund']):
+        assert client.post(queue + '/rule-preview', json=dict(keywords=words, account=account)).status_code == 400
+        assert save({first: dict(account=account, add_rule=words)}).status_code == 400
+    assert preview(keywords=['   '])['effective'] == 0
+    assert save({first: dict(account=account, add_rule=['  '])}).status_code == 200
+    assert not client.get(queue).json['rule_effects']
+    assert save({second: dict(account=account, add_rule=[' Cafe ', '', 'Cafe'])}).status_code == 200
+    stored = client.get(queue).json['groups']
+    assert next(g for g in stored if g['id'] == second)['decision']['add_rule'] == ['Cafe']

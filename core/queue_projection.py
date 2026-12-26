@@ -20,38 +20,65 @@ from core.journal.core import data
 from core.journal.parser import parser
 
 
-def _rules(root, month, doc, transactions, rows):
+def pending_learning(month, doc, transactions, rows, *, exclude_id=None, include_overrides=True):
+    """Valid, unconsumed requests. Exclude the editor's own draft when checking duplicates."""
     from config import rules as R
     from core.domain import decision_rules as decision_model
-    rules = [dict(r, _origin="persisted_rule", _source_id=r.get("learned_from"))
-             for r in R.load_rules(path=Path(root)/"config/rules.yaml", month=month)]
-    disabled = None
-    for item in doc.get("items") or []:
-        d=item.get("decision") or {};tid=item.get("id");txn=transactions.get(tid)
-        if tid in getattr(rows,'approved_records',{}):continue
-        if (not d.get("add_rule") or d.get("durable") is True
-                or any(d.get(k) for k in ("transfer_account","repayment","external_purpose","refund","borrowing"))
-                or txn is None or decision_model.issue(item,rows,txn,review_decisions.overrides(doc).get(tid))):
-            continue
-        target=(decision_model.rule_learning_target(item) if d.get("account")
-                or d.get("confirmed") is True or d.get("durable") is False else None)
-        keywords=[str(k).strip() for k in d["add_rule"] if str(k).strip()]
-        keywords = R.safe_rule({"keywords": keywords})["keywords"]
-        record={"source_id":tid,"account":target,"keywords":keywords}
-        if record in (doc.get("learned_rules") or []):
-            continue
-        if not target or not keywords or any(r["account"]==target and r["keywords"]==keywords for r in rules):
-            continue
-        if disabled is None:
-            disabled = R.disabled_rule_keys(root)
-        if (tuple(keywords), target) in disabled:
-            continue
+
+    overrides = review_decisions.overrides(doc)
+    approved = getattr(rows, "approved_records", {})
+
+    def candidate(tid, target, keywords, txn):
+        words = [str(k).strip() for k in keywords if str(k).strip()]
+        words = R.safe_rule({"keywords": words})["keywords"]
         direction = R.transaction_direction(txn)
-        if not R.direction_allows({"account": target}, direction):
+        if (words and R.direction_allows({"account": target}, direction)
+                and not review_decisions.learning_consumed(doc, tid, target, words)):
+            return dict(keywords=words, account=target, priority=0, direction=direction,
+                        effective_from=month, _origin="saved_decision", _source_id=tid)
+
+    items = {}
+    for item in doc.get("items") or ():
+        tid = item.get("id")
+        items[tid] = item
+        d = item.get("decision") or {}
+        txn = transactions.get(tid)
+        if (tid == exclude_id or tid in approved or not d.get("add_rule") or txn is None
+                or not (d.get("account") or d.get("confirmed") is True or d.get("durable") is False)):
             continue
-        rules.append({"keywords":keywords,"account":target,"priority":0,
-                      "direction": direction,
-                      "effective_from":month,"_origin":"saved_decision","_source_id":tid})
+        # Fixed assets, transfers, refunds and other special decisions have
+        # no merchant learning target. They cannot reserve a keyword.
+        target = decision_model.rule_learning_target(item)
+        if not target or decision_model.issue(item, rows, txn, overrides.get(tid)):
+            continue
+        if rule := candidate(tid, target, d["add_rule"], txn):
+            yield rule
+    if include_overrides:
+        for tid, ov in overrides.items():
+            txn = transactions.get(tid)
+            if (tid == exclude_id or tid in approved or not ov.get("add_rule")
+                    or ov.get("transfer_account") or txn is None):
+                continue
+            target = (ov.get("account") or decision_model.rule_learning_target(items.get(tid, {}))
+                      or decision_model.item_of(txn).get("counter_account"))
+            if target and (rule := candidate(tid, target, ov["add_rule"], txn)):
+                yield rule
+
+
+def _rules(root, month, doc, transactions, rows, *, exclude_id=None):
+    from config import rules as R
+    path = R.rules_path(root)
+    rules = [dict(r, _origin="persisted_rule", _source_id=r.get("learned_from"))
+             for r in R.load_rules(path=path, month=month)]
+    # A saved decision can classify other rows before posting only if Apply
+    # could append that exact rule. An override still takes effect at Apply.
+    all_rules = None
+    for rule in pending_learning(month, doc, transactions, rows, exclude_id=exclude_id, include_overrides=False):
+        if all_rules is None:
+            all_rules = list(R.load_rules(path=path, include_disabled=True, include_generic=True))
+        if not R.learning_conflict(all_rules, rule["keywords"], rule["account"], month):
+            all_rules.append(rule)
+            rules.append(rule)
     return rules
 
 

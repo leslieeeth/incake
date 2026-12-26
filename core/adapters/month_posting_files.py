@@ -71,10 +71,8 @@ class FileMonthPostingFiles:
             if (rule.get("learned_from") in transfer_ids
                     and rule.get("effective_from") == month):
                 self.rules.delete_rule(root, index, writer=writer)
+        receipts = []
         if new_rules:
-            # A rule may have been disabled after review. Never audit it as learned.
-            disabled = self.rules.disabled_rule_keys(root)
-            new_rules = [r for r in new_rules if (tuple(r["keywords"]), r["account"]) not in disabled]
             # 文本追加的实现搬进 `config/rules.append_rule`（B1 断点②）：
             # 改判路径（`core/queue_api.set_override` 的 `add_rule`）要学的是
             # 同一件事，两处各写一遍必然分叉——去重口径、`rules:` 空文档升级、
@@ -82,8 +80,11 @@ class FileMonthPostingFiles:
             stamp = now().replace(microsecond=0).isoformat()
             n = 0
             for r in new_rules:
-                if self.rules.append_rule(root, {**r, "recorded_on": stamp,
-                                        "comment": month}, writer=writer):
+                # Never revive a skipped request after the conflicting rule is removed.
+                added = self.rules.append_rule(root, {**r, "recorded_on": stamp,
+                                                      "comment": month}, writer=writer)
+                receipts.append(("learned_rules" if added else "skipped_rules", r))
+                if added:
                     n += 1
             if n:
                 say(f"学会分类规则 {n} 条")
@@ -122,11 +123,12 @@ class FileMonthPostingFiles:
             if remaining:stored["retired_durables"]=remaining
             else:stored.pop("retired_durables",None)
             dirty=True
-        for rule in new_rules:
-            record={"source_id":rule.get("learned_from"),"account":rule["account"],"keywords":rule["keywords"]}
-            if record not in (stored.get("learned_rules") or []):
-                stored.setdefault("learned_rules",[]).append(record)
-                dirty=True
+        for field, rule in receipts:
+            record = {"source_id": rule.get("learned_from"), "account": rule["account"],
+                      "keywords": rule["keywords"]}
+            if record not in (stored.get(field) or []):
+                stored.setdefault(field, []).append(record)
+                dirty = True
         if dirty:
             # Write only the stored audit document, never its read-time projection.
             review_queue_file.write_queue(operation_paths.queue_path(root, month), stored, writer=writer)

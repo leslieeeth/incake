@@ -242,8 +242,9 @@ def _generate_queue_locked(root, month, txns, auto_bals=None, sections=(), prior
         doc["overrides"] = live_ov
     if data.get("retired_durables"):
         doc["retired_durables"] = data["retired_durables"]
-    if data.get("learned_rules"):
-        doc["learned_rules"] = data["learned_rules"]
+    for field in ("learned_rules", "skipped_rules"):
+        if data.get(field):
+            doc[field] = data[field]
     if identity_review is not None and identity_review.held:
         doc["identity_holds"] = list(identity_review.held)
     doc["reconcile"] = rec

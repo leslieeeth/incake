@@ -1243,6 +1243,17 @@ def references(root, account):
             out.append(rel)
     for rel in _REF_SCAN_CONFIG:
         p = root / rel
+        if rel == "config/rules.yaml" and p.is_file():
+            # Historical targets cannot create new postings. Only the live rows
+            # (including paused rows) still depend on an account declaration.
+            try:
+                doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+                if isinstance(doc, dict):
+                    if any(row["account"] == account for row in doc.get("rules") or []):
+                        out.append(rel)
+                    continue
+            except (OSError, UnicodeError, KeyError, TypeError, yaml.YAMLError):
+                pass  # Fall back to the conservative original text scan.
         if p.is_file() and _mentions_file(p, account):
             out.append(rel)
     rv = root / "review"

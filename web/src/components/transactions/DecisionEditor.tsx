@@ -454,6 +454,8 @@ export function DecisionEditor({
   }
 
   const ruleTarget = categoryValue
+  const [ruleBlocked, setRuleBlocked] = useState(false)
+  const sameLearning = equalValue(draft.add_rule, g.decision.add_rule) && draft.account === g.decision.account
   const supportedBranch = branch !== null && options.has(branch)
   const residualReady = entry.rawResidual === null || isResidualValid(entry.rawResidual)
   const branchReady =
@@ -518,7 +520,7 @@ export function DecisionEditor({
     supportedBranch &&
     (!draft.add_rule?.length || ruleLearningAllowed) &&
     branchReady &&
-    (!usesRules || !draft.add_rule?.length || Boolean(ruleTarget && kw.trim()))
+    (!usesRules || !teach || Boolean(ruleTarget && kw.trim() && (sameLearning || !ruleBlocked)))
   const canSave = decisionReady && dirty &&
     (branch !== 'category' || Boolean(draft.account || draft.confirmed)) && !accepted
   const needsAcknowledgment = branch === 'category' && !g.resolved && confirmAllowed && (categoryIsAuthorized || canConfirmOriginal) &&
@@ -950,7 +952,7 @@ export function DecisionEditor({
 
                 {!readonly && branch === 'external' && <ExternalBranch value={draft.external_purpose} expenseAccounts={expenseAccounts} disabled={editingDisabled} fieldError={field => fieldErr(`external_purpose.${field}`)} onChange={external_purpose => editDraft({ external_purpose })}/>}
 
-                {!readonly && usesRules && (!g.source_classified || Boolean(draft.add_rule?.length)) && <RuleLearningFields teach={teach} keyword={kw} ruleTarget={ruleTarget} allowed={ruleLearningAllowed} disabled={editingDisabled} error={fieldErr('add_rule')} month={month} groupId={g.id} queueRev={queueRev}
+                {!readonly && usesRules && (!g.source_classified || Boolean(draft.add_rule?.length)) && <RuleLearningFields onBlocked={setRuleBlocked} alreadySaved={sameLearning} teach={teach} keyword={kw} ruleTarget={ruleTarget} allowed={ruleLearningAllowed} disabled={editingDisabled} error={fieldErr('add_rule')} month={month} groupId={g.id} queueRev={queueRev}
                   onToggle={enabled => {
                     const keyword = enabled ? (keywordEdited.current || kw ? kw : firstSuggestedKeyword(row ?? {}, row?.payee || row?.narration || '')) : kw
                     update({ teach: enabled, kw: keyword, draft: { ...entry.draft, ...(ruleTarget ? { account: ruleTarget } : {}),

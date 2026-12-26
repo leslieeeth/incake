@@ -90,6 +90,46 @@ def _load_doc_checked(root, month, rev, *, files):
 
 
 
+def _review_keywords(values, field):
+    from config import rules as R
+
+    if values is None:
+        return []
+    if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+        raise Invalid("请填写关键词列表", field=field)
+    # A cleared input means "this payment only". Empty slots between
+    # keywords do not change the group submitted by the correction editor.
+    filled = [value for value in values if value.strip()]
+    try:
+        return R.clean_keywords(filled) if filled else []
+    except R.RuleError as exc:
+        raise Invalid(str(exc), field=field) from None
+
+
+def _learning_changed(previous, current):
+    return (set(previous.get("add_rule") or ()) != set(current.get("add_rule") or ())
+            or previous.get("account") != current.get("account"))
+
+
+def _guard_learning(root, month, doc, transactions, rows, tid, keywords, target, field):
+    from config import rules as R
+    from core.queue_projection import pending_learning
+
+    pending = pending_learning(month, doc, transactions, rows, exclude_id=tid)
+    try:
+        R.guard_review_learning(root, keywords, account=target, month=month, pending=pending,
+                                direction=R.transaction_direction(transactions.get(tid)))
+    except R.RuleError as exc:
+        raise Invalid(str(exc), field=field) from None
+    # Only a fresh instruction can retry a previously consumed request.
+    # An unrelated note or override must not re-arm an edited/deleted rule.
+    for kind in ("learned_rules", "skipped_rules"):
+        if doc.get(kind):
+            doc[kind] = [row for row in doc[kind] if not (
+                row.get("source_id") == tid and row.get("account") == target
+                and set(row["keywords"]) == set(keywords))]
+
+
 @_serialized_write
 def patch_decisions(root, month, rev, decisions, *, files, queries, include_classified=False):
     return _patch_decisions_locked(root, month, rev, decisions, files=files, queries=queries,
@@ -189,16 +229,12 @@ def _patch_decisions_locked(root, month, rev, decisions, *, files, queries, incl
         if "note" in d:
             c["note"] = str(d["note"] or "")
         if "add_rule" in d:
-            kws = d["add_rule"] or []
-            if not isinstance(kws, list):
-                raise Invalid("add_rule 必须是数组", field=f"{gid}.add_rule")
-            c["add_rule"] = [s for s in (str(k).strip() for k in kws) if s]
+            c["add_rule"] = _review_keywords(d["add_rule"], f"{gid}.add_rule")
         clean[gid] = c
 
     # Every link sees the complete proposed batch, including withdrawals and
     # same-month original category changes, independent of request order.
     from copy import deepcopy
-    from config import rules as R
     old_decisions = {it.get("id"): deepcopy(it.get("decision") or {}) for it in doc.get("items") or []}
     old_overrides=deepcopy(review_decisions.overrides(doc))
     for it in doc.get("items") or []:
@@ -242,13 +278,10 @@ def _patch_decisions_locked(root, month, rev, decisions, *, files, queries, incl
         else:
             dec = dict(it.get("decision") or {})
             _check_decision(gid, dec)
-            if dec.get("add_rule") != previous.get("add_rule") or dec.get("account") != previous.get("account"):
-                try:
-                    target = decision_model.rule_learning_target({**facts,"decision":dec})
-                    R.guard_review_learning(root, dec.get("add_rule"), account=target,
-                                            direction=R.transaction_direction(txn_map.get(gid)))
-                except R.RuleError as exc:
-                    raise Invalid(str(exc), field=f"{gid}.add_rule") from None
+            if dec.get("add_rule") and _learning_changed(previous, dec):
+                target = decision_model.rule_learning_target({**facts, "decision": dec})
+                _guard_learning(root, month, doc, txn_map, model_rows, gid, dec["add_rule"],
+                                target, f"{gid}.add_rule")
             try:
                 decision_model.guard_override({**it,"decision":dec}, review_decisions.overrides(doc).get(gid))
                 decision_model.guard_description_group(it, txn_map.get(gid), review_decisions.overrides(doc).get(gid))
@@ -273,10 +306,6 @@ def _patch_decisions_locked(root, month, rev, decisions, *, files, queries, incl
                 it["refund_original_snapshot"] = {"original": result["original"], "summary": result["summary"]}
             else:
                 it.pop("refund_original_snapshot", None)
-        if (previous.get("add_rule")!=(it.get("decision") or {}).get("add_rule")
-                or previous.get("account")!=(it.get("decision") or {}).get("account")):
-            if doc.get("learned_rules"):
-                doc["learned_rules"]=[r for r in doc["learned_rules"] if r.get("source_id")!=gid]
         prior_override=old_overrides.get(gid)
         current_override=review_decisions.overrides(doc).get(gid)
         if ((review_decisions.has_decision(previous) and previous!=it['decision']) or prior_override!=current_override):
@@ -441,12 +470,7 @@ def set_override(root, month, tid, values, allowed=None, *, files, queries):
     if "note" in values:
         clean["note"] = str(values["note"] or "")
     if "add_rule" in values:
-        # 清洗**照抄** patch_decisions 的同名字段（确认卡那半边）：两条
-        # 路径学的是同一件事，取值域不能有两套。空串剔掉、非数组当场拒。
-        kws = values["add_rule"] or []
-        if not isinstance(kws, list):
-            raise Invalid("add_rule 必须是数组", field="add_rule")
-        clean["add_rule"] = [s for s in (str(k).strip() for k in kws) if s]
+        clean["add_rule"] = _review_keywords(values["add_rule"], "add_rule")
     if "prev_account" in values:
 
 
@@ -457,26 +481,20 @@ def set_override(root, month, tid, values, allowed=None, *, files, queries):
 
     ov = dict(review_decisions.overrides(doc))
     rec = {**(ov.get(tid) or {}), **clean}
-    if (rec.get("add_rule") != (ov.get(tid) or {}).get("add_rule")
-            or rec.get("account") != (ov.get(tid) or {}).get("account")):
-        from config import rules as R
-        try:
-            from core.domain import decision_rules as decision_model
-            transaction = raw_transactions(root, month,mode_of=queries.report_files.policy_files.matching_mode, source_reads=queries.source_reads).get(tid)
-            facts = decision_model.item_of(transaction) if transaction is not None else {}
-            target = rec.get("account") or facts.get("counter_account")
-            R.guard_review_learning(root, rec.get("add_rule"), account=target,
-                                    direction=R.transaction_direction(transaction))
-        except R.RuleError as exc:
-            raise Invalid(str(exc), field="add_rule") from None
     from core.domain import decision_rules as decision_model
     qitem = next((it for it in doc.get("items") or [] if it.get("id") == tid), {})
+    transactions = raw_transactions(root, month, mode_of=queries.report_files.policy_files.matching_mode,
+                                    source_reads=queries.source_reads)
+    transaction = transactions.get(tid)
+    if rec.get("add_rule") and _learning_changed(ov.get(tid) or {}, rec):
+        facts = decision_model.item_of(transaction) if transaction is not None else {}
+        target = rec.get("account") or decision_model.rule_learning_target(qitem) or facts.get("counter_account")
+        rows = decision_catalog(root, month=month, doc=doc, refund_files=queries.refund_files)
+        _guard_learning(root, month, doc, transactions, rows, tid, rec["add_rule"], target, "add_rule")
     try:
         decision_model.guard_override(qitem, rec)
-        transaction = raw_transactions(root, month,mode_of=queries.report_files.policy_files.matching_mode, source_reads=queries.source_reads).get(tid)
         decision_model.guard_description_group(qitem, transaction, rec)
         if rec.get("transfer_account"):
-            transaction = raw_transactions(root, month,mode_of=queries.report_files.policy_files.matching_mode, source_reads=queries.source_reads).get(tid)
             item = decision_model.item_of(transaction) if transaction is not None else {}
             item["decision"] = {"transfer_account":rec["transfer_account"],"add_rule":rec.get("add_rule")}
             decision_model.validate(item, decision_catalog(root, refund_files=queries.refund_files), allow_legacy=False, txn=transaction)
@@ -645,27 +663,43 @@ def rule_preview(root, month, keywords, account, exclude_id=None, *, queries):
     from config import rules as R
     from core import matching_rules as matching
     from core.domain import decision_rules as decision_model
-    from core.queue_projection import _rules
+    from core.queue_projection import _rules, pending_learning
 
-    kws = [k for k in (str(k).strip() for k in (keywords or [])) if k]
-    disabled = bool(kws and isinstance(account, str) and (tuple(kws), account) in R.disabled_rule_keys(root))
-    if not kws or not account or disabled:
-        return {"total": 0, "taken_by_higher": 0, "taken_by_same_earlier": 0,
-                "effective": 0, "duplicate_rule": disabled, "disabled_duplicate": disabled, "samples": []}
+    kws = _review_keywords(keywords, "keywords")
 
+    def no_match(conflict=None, *, pending=False):
+        result = dict(total=0, taken_by_higher=0, taken_by_same_earlier=0, effective=0,
+                      duplicate_rule=bool(conflict), disabled_duplicate=False, samples=[])
+        if conflict:
+            result["disabled_duplicate"] = conflict["kind"] == "disabled"
+            if conflict["kind"] == "future":
+                result["future_duplicate"] = conflict["effective_from"]
+            if conflict["account"] != account:
+                result["conflicting_account"] = conflict["account"]
+            if pending:
+                result["pending_duplicate"] = True
+        return result
 
-
-
+    if not kws or not isinstance(account, str) or not account:
+        return no_match()
+    try:
+        R.guard_learning(kws)
+    except R.RuleError as exc:
+        raise Invalid(str(exc), field="keywords") from None
+    persisted = R.load_rules(R.rules_path(root), include_disabled=True, include_generic=True)
+    if conflict := R.learning_conflict(persisted, kws, account, month):
+        return no_match(conflict)
 
     txns = extracted_txns(root, month,mode_of=queries.report_files.policy_files.matching_mode, source_reads=queries.source_reads)
     txn_map = dict(zip(queue_identity.txn_ids(txns),txns))
     doc = saved_review.saved_queue(root,month)
     items = {i.get("id"):i for i in doc.get("items") or []}
     model_rows = decision_catalog(root, month=month, doc=doc, refund_files=queries.refund_files)
-    existing = _rules(root,month,doc,txn_map,model_rows)
+    pending = pending_learning(month, doc, txn_map, model_rows, exclude_id=exclude_id)
+    if conflict := R.learning_conflict(pending, kws, account, month):
+        return no_match(conflict, pending=True)
+    existing = _rules(root, month, doc, txn_map, model_rows, exclude_id=exclude_id)
     proposed = {"keywords":kws,"account":account,"priority":0}
-    duplicate = any(tuple(r["keywords"]) == tuple(kws) and r["account"] == account
-                    for r in existing)
     names = account_names(Path(root))
 
     total = taken_high = taken_same = effective = 0
@@ -743,4 +777,4 @@ def rule_preview(root, month, keywords, account, exclude_id=None, *, queries):
             })
     return {"total": total, "taken_by_higher": taken_high,
             "taken_by_same_earlier": taken_same, "effective": effective,
-            "duplicate_rule": duplicate, "samples": samples}
+            "duplicate_rule": False, "disabled_duplicate": False, "samples": samples}

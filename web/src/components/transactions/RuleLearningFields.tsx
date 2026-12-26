@@ -2,8 +2,9 @@ import { useI18n } from "../../i18n"
 import { Input } from '../ui/input'
 import { RulePreview } from '../RulePreview'
 
-export function RuleLearningFields({ teach, keyword, ruleTarget, allowed, disabled, error, month, groupId, queueRev, onToggle, onKeyword }: {
+export function RuleLearningFields({ teach, keyword, ruleTarget, allowed, disabled, error, month, groupId, queueRev, onToggle, onKeyword, onBlocked, alreadySaved }: {
  teach: boolean; keyword: string; ruleTarget: string; allowed: boolean; disabled: boolean; error: string | null; month: string; groupId: string; queueRev: string; onToggle: (enabled: boolean) => void; onKeyword: (keyword: string) => void
+ onBlocked?: (value: boolean) => void; alreadySaved?: boolean
 }) {
   const { t: uiText } = useI18n()
 
@@ -43,13 +44,14 @@ export function RuleLearningFields({ teach, keyword, ruleTarget, allowed, disabl
                               )}
                             </div>
                           )}
-                          {teach && allowed && (
+                          {teach && allowed && !alreadySaved && (
                             <RulePreview
                               key={`${groupId}:${queueRev}`}
                               month={month}
-                              keywords={[keyword]}
+                              keywords={[keyword.trim()]}
                               account={target}
                               excludeId={groupId}
+                              onBlocked={onBlocked} onOnlyThis={disabled ? undefined : () => onToggle(false)}
                             />
                           )}
                         </div>

@@ -1022,9 +1022,11 @@ def put_queue_balances(month):
 def post_rule_preview(month):
     ""
     _month_or_400(month)
-    body = request.get_json(silent=True) or {}
-    return jsonify(review_commands.rule_preview(
-        _root(), month, body.get("keywords") or [],
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        abort(400, "请填写关键词和收支类别")
+    return _queue_write(lambda: review_commands.rule_preview(
+        _root(), month, body.get("keywords", []),
         body.get("account") or "", body.get("exclude_id"), queries=_workspace_routes().queries))
 
 
@@ -1057,12 +1059,11 @@ def change_rule(index=None):
             return jsonify(rules_mod.delete_rule(root, index, rev))
         if not isinstance(body, dict) or not isinstance(body.get("rev"), str):
             abort(400, "请先刷新分类规则")
-        if index is None:
-            account = body.get("account")
-            allowed = review_query.allowed_accounts(root) - retired_accounts(root)
-            if not isinstance(account, str) or account not in allowed:
-                abort(400, "请选择当前账本可用的收支类别")
-        return jsonify(rules_mod.edit_rule(root, index, body))
+        allowed = review_query.allowed_accounts(root) - retired_accounts(root)
+        return jsonify(rules_mod.edit_rule(root, index, body, allowed=allowed))
+    except rules_mod.DuplicateRule as exc:
+        return jsonify(error="Bad Request", reason="duplicate_rule", index=exc.index,
+                       field=exc.field, detail=str(exc)), 400
     except rules_mod.Conflict as e:
         return jsonify(error="Conflict", reason="conflict", rev=e.rev,
                        detail=str(e), rules=rules_mod.list_rules(_root())), 409
