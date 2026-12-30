@@ -53,7 +53,7 @@ jobs:
           npm --prefix web run build
           git diff --exit-code --stat -- scripts/webstatic/app
           export LEDGER_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          node --test tests/frontend_statement_formats.test.mjs tests/frontend_first_statement.test.mjs tests/frontend_mcp_settings.test.mjs tests/frontend_rules.test.mjs
+          node --test tests/frontend_statement_formats.test.mjs tests/frontend_first_statement.test.mjs tests/frontend_mcp_settings.test.mjs tests/frontend_rules.test.mjs tests/frontend_entry_draft.test.mjs
       - name: Install release test dependencies
         run: python3 -m pip install -q -r requirements-test.txt ./vendor/china_bean_importers pandas==2.3.3
       - name: Verify first statements and same-version revision guards

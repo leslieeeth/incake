@@ -342,13 +342,17 @@ function NewEntryDialog({ open, onOpenChange, onDone, onPosted }: {
               { value: 'double_entry', label: uiText('往来', 'Counterparty') },
             ]} onChange={kind => {
               if (kind === 'double_entry') return
-              setF({ ...f, kind: kind as EntryKind, date: double.date, category: '', prepaid: null, toAccountId: '', toSubAccount: '' })
+              setF({ ...f, kind: kind as EntryKind, date: double.date, amount: double.amount, currency: double.currency,
+                payee: double.payee ?? '', note: double.note ?? '', category: '', prepaid: null, toAccountId: '', toSubAccount: '' })
               setIsDouble(false); setDoubleReady(false); setFail(null)
             }}/></div>
             <DoubleEntryFields value={double} optionsRead={doubleOptions} disabled={busy} onReadyChange={setDoubleReady}
               onChange={value => { setDouble(value); setFail(null) }}/>
           </> : <ManualTransactionControls value={entryValue} optionsRead={disposition} noteLabel="摘要"
-            onSelectDoubleEntry={() => { setDouble(blankDoubleEntry(f.date)); setIsDouble(true); setDoubleReady(false); setFail(null) }}
+            onSelectDoubleEntry={() => {
+              setDouble({ ...blankDoubleEntry(f.date), amount: f.amount, currency: f.currency, payee: f.payee, note: f.note })
+              setIsDouble(true); setDoubleReady(false); setFail(null)
+            }}
             vocab={vocabulary.data?.vocab} disabled={busy} onReadyChange={setOptionsReady}
             failure={fail && !fail.reason ? fail : undefined} onCreated={vocabulary.retry}
             onChange={value => setF({ kind: value.kind, date: value.date, accountId: value.account_id, subAccount: value.sub_account ?? '',
