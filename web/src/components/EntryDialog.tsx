@@ -6,6 +6,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { VoucherRef } from '../api/contracts/voucherReference'
 import { readContext } from '../api/readCache'
 
+import { ReadNotice } from './ReadNotice'
+import { AddAccount } from './setup/AddAccount'
+import { isReadyAccountInitialization } from '../api/initialization'
 import { accountsApi } from '../api/accounts'
 import { entryAttempt, EntryUnconfirmed, submitEntry, pendingAttempt, rememberAttempt, type EntryAttempt } from '../api/entries'
 import { blankDoubleEntry, DoubleEntryFields, useDoubleEntryOptions } from './DoubleEntryFields'
@@ -151,6 +154,25 @@ const blank = () => ({
   toAccountId: '', toSubAccount: '',
   amount: '', category: '', prepaid: null as CreateEntryInput['prepaid'], note: '', payee: '',
 })
+
+function FundingAccountGuidance({ needed }: { needed: boolean }) {
+  const { t } = useI18n()
+  // An unconfirmed save needs the same request ID even after the user closes the registration dialog.
+  const [adding, setAdding] = useState(false)
+  const active = needed || adding
+  const setup = useRead(active ? '/api/setup?view=accounts' : null, accountsApi.accountSetup)
+  const catalog = useRead(active ? '/api/catalog' : null, accountsApi.catalog)
+  if (!active) return null
+  if (!adding && setup.error) return <ReadNotice error={setup.error} retry={setup.retry}/>
+  if (!adding && catalog.error) return <ReadNotice error={catalog.error} retry={catalog.retry}/>
+  const state = setup.data
+  return <Banner tone="mut" className="flex flex-wrap items-center gap-2">
+    {needed && <span role="status" className="min-w-0 flex-1 basis-56">{t('暂无可用资金账户，请核对日期或添加账户。现金请到「账户 → 科目登记」添加。',
+      'No funding account available. Check the date or add an account. For cash, go to Accounts → Register accounts.')}</span>}
+    {state && isReadyAccountInitialization(state.initialization) && catalog.data &&
+      <AddAccount st={state} cat={catalog.data.channels} allowBookingLink={false} onRegistrationActive={setAdding} onAdded={setup.retry}/>}
+  </Banner>
+}
 
 export function NewEntryButton({ onDone }: { onDone: () => void }) {
   const { t: uiText } = useI18n()
@@ -335,6 +357,8 @@ function NewEntryDialog({ open, onOpenChange, onDone, onPosted }: {
           {fail && (isDouble || fail.reason || !fail.field)
             && <FailureBanner f={fail} onRefresh={onDone} />}
 
+          <FundingAccountGuidance needed={!isDouble && !busy && !disposition.busy && !disposition.error &&
+            disposition.data?.manual_options?.source_accounts.some(row => row.allowed) === false}/>
           {isDouble ? <>
             <div inert={busy}><ChoiceGroup wrap={locale === 'en' ? 'twoColumns' : false} label={uiText("记账类型", "Transaction type")} value="double_entry" options={[
               ...(disposition.data?.manual_options?.kinds ?? []).filter(kind => kind.value !== 'double_entry')

@@ -1,6 +1,6 @@
 import { useI18n } from "../../i18n"
 import {SetupAlert as Alert} from './SetupFeedback'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { policyApi } from '../../api/policyAssets'
 import { accountsApi } from '../../api/accounts'
@@ -35,13 +35,15 @@ import { localDate } from '../../lib/datePeriod'
 import {payloadOf,instanceNeeds,validFunding,fieldLabel} from './instanceModel'
 
 type AddAccountProps = {
+  allowBookingLink?: boolean
+  onRegistrationActive?: (active: boolean) => void
   cat: CatalogChannel[]; st: Pick<SetupState, 'assets' | 'revision' | 'funding_accounts' | 'managed_accounts'>; onAdded: () => void
 }
 export function AddAccount(props:AddAccountProps) {
   const context=useSyncExternalStore(subscribeReads,readContext)
   return <AddDialog key={context} {...props}/>
 }
-function AddDialog({cat,st,onAdded}:AddAccountProps) {
+function AddDialog({cat,st,onAdded,allowBookingLink=true,onRegistrationActive}:AddAccountProps) {
   const [trial,setTrial]=useState<Trial>()
   const [pdf,setPdf]=useState(false)
   const position=useRef<BankPosition>({query:''})
@@ -77,6 +79,9 @@ function AddDialog({cat,st,onAdded}:AddAccountProps) {
     toast.add({ type: 'success', timeout: TOAST_SHORT, title: uiText('账户已添加', 'Account added') })
     setOpen(false); onAdded()
   })
+  useEffect(() => {
+    onRegistrationActive?.(open || registration.uncertain)
+  }, [open, registration.uncertain, onRegistrationActive])
   const saving = busy || registration.busy
   const canRegister = capability?.rev && capability.currencies.length && capability.products.length
   const directory=useLocalDirectory(!!(mounted&&canRegister))
@@ -158,6 +163,14 @@ function AddDialog({cat,st,onAdded}:AddAccountProps) {
       .finally(() => setBusy(false))
   }
 
+  const bookingLink = allowBookingLink && (
+    <Button type="button" variant="link" size="sm" disabled={busy}
+      className="h-auto max-w-full px-1 text-left whitespace-normal"
+      onClick={() => { close(); navigate(BASE + '/booking') }}>
+      {uiText("登记现金、借款或固定资产", "Register cash, loans or fixed assets")}
+    </Button>
+  )
+
   return (
     <>
       <Dialog open={open} onOpenChangeComplete={visible=>{
@@ -174,7 +187,9 @@ function AddDialog({cat,st,onAdded}:AddAccountProps) {
         }
         else close()
       }}>
-        <DialogTrigger render={<Button size="sm" variant="secondary" />}>{uiText("添加账户", "Add account")}</DialogTrigger>
+        <DialogTrigger render={<Button size="sm" variant="secondary" />}>
+          {registration.uncertain ? uiText('核实账户登记', 'Verify account') : uiText('添加账户', 'Add account')}
+        </DialogTrigger>
         <DialogContent showCloseButton={!saving} aria-describedby={undefined}
           className={'max-h-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] '+(canRegister
             ? 'h-[min(36rem,calc(100%-2rem))] sm:h-[min(33rem,calc(100%-2rem))] sm:max-w-2xl lg:max-w-3xl sm:p-6':'sm:max-w-md')}>
@@ -191,8 +206,7 @@ function AddDialog({cat,st,onAdded}:AddAccountProps) {
               catalog={directory.catalog} chooseLocal={setTrial} chooseInstalled={other.chooseFormat} manual={other.choose}
               choose={item=>{setPick(item.key);setPdf(['n26','boc','hsbc','za'].includes(item.channel.id)&&item.channel.kind==='file');setFields({opened_on:localDate()});setErr(null)}}/>
               :<p role="status">{uiText('正在读取…','Loading…')}</p>}
-            <div><Button type="button" variant="link" size="sm" className="h-auto px-1 text-left whitespace-normal"
-              onClick={()=>{close();navigate(BASE+'/booking')}}>{uiText('登记现金、借款或固定资产','Register cash, loans or fixed assets')}</Button></div>
+            {bookingLink && <div>{bookingLink}</div>}
           </> : <>
           <DialogHeader>
             <DialogTitle>{uiText("添加账户", "Add account")}</DialogTitle>
@@ -260,10 +274,7 @@ function AddDialog({cat,st,onAdded}:AddAccountProps) {
 
               {err && <Alert tone="bad">{err}</Alert>}
             </div>
-            {!unified&&<Button type="button" variant="link" size="sm" className="mt-2 h-auto max-w-full px-0 text-left whitespace-normal"
-              disabled={busy} onClick={() => { close(); navigate(BASE + '/booking') }}>
-              {uiText("登记现金、借款或固定资产", "Register cash, loans or fixed assets")}
-            </Button>}
+            {!unified && bookingLink}
           </>}
           </div>
           <DialogFooter className="flex-row flex-wrap justify-end">

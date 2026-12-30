@@ -15,6 +15,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceProvider } from '/src/i18n.tsx'
 
+import { NewEntryButton } from '/src/components/EntryDialog.tsx'
 import { AddAccount } from '/src/components/setup/AddAccount.tsx'
 import { AccountLifecycle } from '/src/components/AccountLifecycle.tsx'
 import { AccountSelect } from '/src/components/AccountSelect.tsx'
@@ -23,7 +24,7 @@ import { SettingsMenu } from '/src/components/layout/SettingsMenu.tsx'
 const bundled=${JSON.stringify(JSON.parse(readFileSync(new URL('../core/adapters/csv_trials.json',import.meta.url),'utf8')).formats)}
 for(const row of bundled) row.can_import=row.template.columns.identity_check==null&&row.format_id!=='wise-timestamp'
 bundled.find(row=>row.format_id==='trial-firefly-5a9e3861287f').alias_of='trial-bank2ynab-38c259ab1fea'
-import { invalidateReads } from '/src/api/readCache.ts'
+import { invalidateReadPaths, invalidateReads } from '/src/api/readCache.ts'
 import '/src/styles/theme.css'
 window.IS_REACT_ACT_ENVIRONMENT = true
 const root = createRoot(document.querySelector('#root'))
@@ -39,7 +40,7 @@ async function until(test) {
   check(false,'Timed out')
 }
 
-const dialog = () => document.querySelector('[role=dialog][data-open]')
+const dialog = () => [...document.querySelectorAll('[role=dialog][data-open]')].at(-1)
 const field = label => dialog()?.querySelector('[aria-label="'+label+'"]')
 async function type(input,value) {
   check(input, 'Missing input')
@@ -89,7 +90,7 @@ window.fetch=async(url,init={})=>{
  const path=url.replace('/api/statement-formats','')
  const data=init.body instanceof FormData?Object.fromEntries(init.body):{}
  calls.push({path,data})
- const custom=intercept(path,data)
+ const custom=intercept(path,data,init)
  if(custom)return custom
  if(path==='/trials')return Response.json({ready:true,digest:'sig',formats:bundled,sources:{}})
  if(path==='/registration-preview')return Response.json(preview(data,!!data.channel))
@@ -108,6 +109,81 @@ window.pickAppearance = label => click(preference(label))
 window.closeAppearanceSettings = async () => { await render(null) }
 window.appearanceIsChecked = label => preference(label)?.getAttribute('aria-checked') === 'true'
 
+window.entryFunding=async retryRegistration=>{
+ let unavailable=true, catalogOffline=true, optionReads=0
+ await render(null);await act(async()=>invalidateReads(true))
+ calls.length=0
+ localStorage.setItem('ledger.appearance',JSON.stringify({locale:'en',theme:'light'}))
+ const registrations=[]
+ intercept=(path,data,init)=>{
+  if(path==='/api/setup/managed-accounts'){
+   registrations.push(JSON.parse(init.body))
+   return registrations.length===1?Response.json({},{status:503}):Response.json({...registrations[0],account_id:'acct-0005'})
+  }
+  if(path==='/api/accounts')return Response.json({groups:[]})
+  if(path==='/api/catalog')return catalogOffline?Response.json({},{status:503}):Response.json({channels:[native]})
+  if(path==='/api/setup?view=accounts')return Response.json({assets:[],managed_accounts:options,
+   initialization:{mode:'own',status:'ready',required:false,next_action:null}})
+  if(!path.startsWith('/api/corrections/options?'))return
+  optionReads++
+  if(unavailable)return Response.json({detail:'Options offline'},{status:503})
+  return Response.json({capabilities:{},manual_options:{
+   kind:'expense',kinds:[{value:'expense',label:'Expense'}],currency:'CNY',currencies:['CNY'],
+   source_accounts:registrations.length||confirmations().length?[{account:'Assets:Bank',name:'Bank',allowed:true}]:[],
+   categories:[],validation_issues:[],required_fields:[],
+  }})
+ }
+ await render(<NewEntryButton onDone={()=>{}}/>)
+ await click(find('Add transaction'))
+ await until(()=>find('Reload options'))
+ check(!find('Add account')&&!calls.some(c=>c.path==='/api/catalog'),'Read failure treated as an empty account list')
+ unavailable=false
+ await click(find('Reload options'))
+ await until(()=>find('Retry'))
+ const amount=()=>document.querySelector('input[inputmode=decimal]')
+ await type(amount(),'39.95')
+ catalogOffline=false
+ await click(find('Retry'))
+ await until(()=>find('Add account'))
+ check(amount().value==='39.95'&&has('Check the date')&&dialog().scrollWidth<=dialog().clientWidth,'Retry lost draft or guidance')
+ await click(find('Add account'))
+ await until(()=>list().length)
+ check(!find('Register cash, loans or fixed assets'),'Navigation would discard the entry')
+ await click(find('Close','button',dialog()))
+ await until(()=>find('Add account'))
+ check(amount().value==='39.95','Cancel discarded draft')
+ await click(find('Add account'))
+ await until(()=>list().length)
+ if(retryRegistration){
+  await click(find('Add another bank or institution'))
+  await select('Account type','Deposit account')
+  await type(dialog().querySelector('[data-init-name]'),'Travel')
+  await select('Currency','CNY')
+  await click(find('Add'))
+  await until(()=>find('Retry'))
+  await click(find('Close','button',dialog()))
+  await until(()=>find('Verify account'))
+  await act(async()=>invalidateReadPaths('/api/corrections/options'))
+  await until(()=>has('Select account')&&!has('Check the date'))
+  await click(find('Verify account'))
+  await until(()=>find('Retry'))
+  await click(find('Retry'))
+  check(registrations[0]?.request_id&&registrations[0].request_id===registrations[1]?.request_id,'Retry lost registration identity')
+ }else{
+  await choose('native-boc')
+  await file('test.pdf')
+  await until(()=>find('Add account and import')&&!find('Add account and import').disabled)
+  const before=optionReads
+  await act(async()=>invalidateReadPaths('/api/corrections/options'))
+  await until(()=>optionReads>before)
+  check(has('test.pdf'),'Refresh discarded the selected statement')
+  await until(()=>find('Add account and import')&&!find('Add account and import').disabled)
+  await click(find('Add account and import'))
+ }
+ await until(()=>has('Select account')&&!has('Check the date')&&!find('Add account')&&!find('Verify account'))
+ check(amount().value==='39.95'&&find('Save transaction').disabled,'Draft lost or saved without selecting a bank')
+ await render(null)
+}
 window.runCases=async()=>{
  const cases=[]
  async function scenario(name,fn,cat=[native]){
@@ -335,6 +411,8 @@ test('Account registration in an isolated browser', { timeout: 60000 }, async t 
     assert.ok(i < 100, 'Account registration harness did not load')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
+  await t.test('Register a funding account without losing the manual entry draft', () => evaluate('window.entryFunding(false)'))
+  await t.test('Retry an uncertain registration after a funding account appears', () => evaluate('window.entryFunding(true)'))
   for (const row of await evaluate('window.runCases()')) await t.test(row.name, () => assert.equal(row.error, undefined, row.error))
 
   await t.test('Follow system updates the theme and persists the preference', async () => {
